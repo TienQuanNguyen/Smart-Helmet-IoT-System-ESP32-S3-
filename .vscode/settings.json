@@ -2,7 +2,7 @@
   "C_Cpp.intelliSenseEngine": "default",
   "idf.extensionActivationMode": "always",
   "idf.openOcdConfigs": [
-    "board/esp32s3-builtin.cfg"
+    "board/esp32c3-builtin.cfg"
   ],
   "idf.portWin": "detect",
   "idf.currentSetup": "D:\\esp\\v5.5.4\\esp-idf",
@@ -15,5 +15,6 @@
     "--query-driver=**",
     "--compile-commands-dir=d:\\KLTN_ESP32\\smart_helmet_iot\\helmet_node\\build"
   ],
-  "cmake.sourceDirectory": "D:/KLTN_ESP32/smart_helmet_iot/helmet_node"
+  "cmake.sourceDirectory": "D:/KLTN_ESP32/smart_helmet_iot/helmet_node",
+  "idf.flashType": "UART"
 }

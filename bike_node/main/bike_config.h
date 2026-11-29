@@ -19,8 +19,8 @@
 
 /* OLED: required status display, initialized in a later Bike phase. */
 #define BIKE_OLED_REQUIRED 1
-#define BIKE_OLED_SDA_GPIO 9
-#define BIKE_OLED_SCL_GPIO 8
+#define BIKE_OLED_SDA_GPIO 0
+#define BIKE_OLED_SCL_GPIO 3
 #define BIKE_OLED_ADDR 0x3C
 
 /* RC522: 3.3 V SPI RFID reader. */
