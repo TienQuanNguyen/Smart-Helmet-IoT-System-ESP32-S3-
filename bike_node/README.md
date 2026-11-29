@@ -1,5 +1,8 @@
 # Bike Node ESP32-C3
 
+Current system audit: [2026-11-15 validation and remaining work](docs/system_validation_2026-11-15.md).
+This audit distinguishes source/build/mock evidence from board acceptance.
+
 Bike Node is a separate ESP-IDF project for the ESP32-C3 SuperMini. It is kept
 independent from the sibling `../helmet_node/` project.
 
@@ -44,8 +47,8 @@ bike_node/
 | Signal | GPIO | Notes |
 |---|---:|---|
 | Relay control | 1 | Active low; inactive HIGH at boot |
-| OLED SDA | 9 | OLED is required |
-| OLED SCL | 8 | OLED is required |
+| OLED SDA | 0 | Current checkout; physical wiring still needs confirmation |
+| OLED SCL | 3 | Current checkout; physical wiring still needs confirmation |
 | OLED address | 0x3C | I2C address |
 | RC522 CS | 7 | SPI chip select |
 | RC522 SCK | 4 | SPI clock |

@@ -9,11 +9,11 @@
 
 /* Set to 1 to run one isolated hardware test instead of the application. */
 #define HARDWARE_TEST_MODE 0
-#define HARDWARE_TEST_PHASE 3
+#define HARDWARE_TEST_PHASE 4
 
 #define IMU_SAMPLE_PERIOD_MS 20
 #define GPS_SAMPLE_PERIOD_MS 1000
-#define POWER_TASK_PERIOD_MS 1000
+/* Power cadence is owned by power_manager_default_config(). */
 
 #define PHASE2_DRIVER_LOG_PERIOD_MS 1000
 #define GPS_READ_TIMEOUT_MS 200

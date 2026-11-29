@@ -1,4 +1,5 @@
 #include <stdatomic.h>
+#include <string.h>
 
 #include "accident_detector.h"
 #include "app_test.h"
@@ -16,15 +17,22 @@
 #include "mpu6050_driver.h"
 #include "mq3_driver.h"
 #include "pin_config.h"
+#include "power_manager.h"
 #include "sdkconfig.h"
 #include "system_config.h"
 #include "system_state.h"
 #include "wifi_manager.h"
 
+#ifndef CONFIG_SMART_HELMET_POWER_TEST
+#define CONFIG_SMART_HELMET_POWER_TEST 0
+#endif
 #define SYSTEM_EVENT_WAIT_TIMEOUT_MS 20
 
 static const char *TAG = SYSTEM_NAME;
 static atomic_bool s_startup_fault;
+static atomic_bool s_imu_valid, s_alcohol_valid, s_alcohol_detected;
+static _Atomic float s_accel_mag_g, s_alcohol_voltage;
+static atomic_uint s_alcohol_raw;
 
 static uint32_t uptime_ms(void) {
   return (uint32_t)(esp_timer_get_time() / 1000);
@@ -32,6 +40,7 @@ static uint32_t uptime_ms(void) {
 
 static void task_alcohol_check(void *arg) {
   (void)arg;
+  s_alcohol_valid = false;
   mq3_power_on();
   ESP_LOGI(TAG, "MQ-3 warm-up: %u ms (FSM remains responsive)",
            MQ3_WARMUP_TIME_MS);
@@ -53,12 +62,17 @@ static void task_alcohol_check(void *arg) {
   mq3_power_off();
   float average = voltage_sum / MQ3_SAMPLE_COUNT;
   bool pass = ok && !mq3_is_alcohol_detected(average);
+  s_alcohol_raw = raw_sum / MQ3_SAMPLE_COUNT;
+  s_alcohol_voltage = average;
+  s_alcohol_detected = ok && !pass;
+  s_alcohol_valid = ok;
   ESP_LOGI(TAG, "MQ-3 raw_avg=%lu voltage_avg=%.3fV result=%s sensor_ok=%d",
            (unsigned long)(raw_sum / MQ3_SAMPLE_COUNT), average,
            pass ? "PASS" : "FAIL", ok);
   system_event_t event =
       pass ? SYSTEM_EVENT_ALCOHOL_PASS : SYSTEM_EVENT_ALCOHOL_FAIL;
-  while (!event_manager_publish(event)) vTaskDelay(pdMS_TO_TICKS(100));
+  while (!event_manager_publish(event))
+    vTaskDelay(pdMS_TO_TICKS(100));
   vTaskDelete(NULL);
 }
 
@@ -66,26 +80,26 @@ static void update_io(system_state_t state, system_state_t previous,
                       system_event_t event, uint32_t now) {
   helmet_io_pattern_t pattern = HELMET_IO_ERROR;
   switch (state) {
-    case SYSTEM_STATE_BOOT:
-      pattern = HELMET_IO_BOOT;
-      break;
-    case SYSTEM_STATE_STARTUP_ALCOHOL_CHECK:
-      pattern = HELMET_IO_ALCOHOL_CHECK;
-      break;
-    case SYSTEM_STATE_READY_TO_RIDE:
-      pattern = HELMET_IO_READY;
-      break;
-    case SYSTEM_STATE_DRIVING_MONITORING:
-      pattern = HELMET_IO_DRIVING;
-      break;
-    case SYSTEM_STATE_ACCIDENT_DETECTED:
-      pattern = HELMET_IO_ACCIDENT;
-      break;
-    case SYSTEM_STATE_EMERGENCY_REPORTING:
-      pattern = HELMET_IO_EMERGENCY;
-      break;
-    default:
-      break;
+  case SYSTEM_STATE_BOOT:
+    pattern = HELMET_IO_BOOT;
+    break;
+  case SYSTEM_STATE_STARTUP_ALCOHOL_CHECK:
+    pattern = HELMET_IO_ALCOHOL_CHECK;
+    break;
+  case SYSTEM_STATE_READY_TO_RIDE:
+    pattern = HELMET_IO_READY;
+    break;
+  case SYSTEM_STATE_DRIVING_MONITORING:
+    pattern = HELMET_IO_DRIVING;
+    break;
+  case SYSTEM_STATE_ACCIDENT_DETECTED:
+    pattern = HELMET_IO_ACCIDENT;
+    break;
+  case SYSTEM_STATE_EMERGENCY_REPORTING:
+    pattern = HELMET_IO_EMERGENCY;
+    break;
+  default:
+    break;
   }
   helmet_io_set_pattern(pattern);
   if (s_startup_fault && state != SYSTEM_STATE_EMERGENCY_REPORTING)
@@ -154,6 +168,8 @@ static void task_imu_monitor(void *arg) {
     if (read_accel_sample(timestamp_ms, &accel) &&
         accident_detector_update(accel.x, accel.y, accel.z, timestamp_ms,
                                  &result)) {
+      s_accel_mag_g = result.accel_magnitude_g;
+      s_imu_valid = true;
       if (result.impact_detected && !impact_event_sent) {
         ESP_LOGW(TAG, "IMU impact: %.2fg tilt=%.1fdeg",
                  result.accel_magnitude_g, result.tilt_angle_deg);
@@ -166,6 +182,7 @@ static void task_imu_monitor(void *arg) {
         fall_event_sent = event_manager_publish(SYSTEM_EVENT_FALL_CONFIRMED);
       }
     } else {
+      s_imu_valid = false;
       if (timestamp_ms % 5000 < IMU_SAMPLE_PERIOD_MS)
         ESP_LOGW(TAG, "Failed to update accident detector");
     }
@@ -207,6 +224,26 @@ static void task_system_manager(void *arg) {
         elapsed_ms - last_status_ms >= 1000) {
       if (!ble_comm_notify_state(current_state, elapsed_ms))
         ESP_LOGD(TAG, "BLE notify unavailable");
+      cloud_client_telemetry_t telemetry = {
+          .state = current_state,
+          .uptime_ms = elapsed_ms,
+          .imu_valid = s_imu_valid,
+          .accel_mag_g = s_accel_mag_g,
+          .alcohol_valid = s_alcohol_valid,
+          .alcohol_raw = s_alcohol_raw,
+          .alcohol_voltage = s_alcohol_voltage,
+          .alcohol_detected = s_alcohol_detected,
+          .fall_detected = current_state == SYSTEM_STATE_ACCIDENT_DETECTED ||
+                           (current_state == SYSTEM_STATE_EMERGENCY_REPORTING &&
+                            (strcmp(emergency_source, "IMU_IMPACT") == 0 ||
+                             strcmp(emergency_source, "FALL_CONFIRMED") == 0)),
+          .sos_latched = false};
+      /* Source is retained across event-loop ticks for an active emergency. */
+      telemetry.sos_latched =
+          current_state == SYSTEM_STATE_EMERGENCY_REPORTING &&
+          strcmp(emergency_source, "SOS_PRESSED") == 0;
+      power_manager_get_snapshot(&telemetry.power);
+      cloud_client_update_telemetry(&telemetry);
       last_status_ms = elapsed_ms;
     }
 
@@ -257,9 +294,9 @@ void app_main(void) {
   ESP_LOGI(TAG, "Booting %s", SYSTEM_NAME);
   ESP_LOGI(TAG, "Target board: ESP32-S3 DevKit");
 
-  if (HARDWARE_TEST_MODE != 0) {
+  if (CONFIG_SMART_HELMET_POWER_TEST || HARDWARE_TEST_MODE != 0) {
     const hardware_test_config_t test_config = {
-        .phase = HARDWARE_TEST_PHASE,
+        .phase = CONFIG_SMART_HELMET_POWER_TEST ? 12 : HARDWARE_TEST_PHASE,
         .i2c_sda_pin = PIN_I2C_SDA,
         .i2c_scl_pin = PIN_I2C_SCL,
         .mpu_int_pin = PIN_MPU6050_INT,
@@ -290,6 +327,13 @@ void app_main(void) {
     return;
   }
 
+  power_config_t power = power_manager_default_config();
+#if CONFIG_SMART_HELMET_POWER_MOCK
+  power.source = POWER_MOCK;
+#endif
+  if (!power_manager_init(&power) || !power_manager_start())
+    ESP_LOGE(TAG, "Power monitor unavailable; safety monitoring continues");
+
   bool wifi_ok = wifi_manager_init(NULL);
   bool ble_ok = ble_comm_init();
   bool cloud_ok = cloud_client_init();
@@ -301,14 +345,14 @@ void app_main(void) {
              "phone hotspot config is valid");
   }
 
-  const helmet_io_config_t io = {
-      .sos_pin = PIN_SOS_BUTTON,
-      .led_pin = PIN_LED_STATUS,
-      .buzzer_pin = PIN_BUZZER,
-      .sos_active = CONFIG_HELMET_SOS_ACTIVE_LEVEL,
-      .led_active = CONFIG_HELMET_LED_ACTIVE_LEVEL,
-      .buzzer_active = CONFIG_HELMET_BUZZER_ACTIVE_LEVEL,
-      .buzzer_hz = CONFIG_HELMET_BUZZER_HZ};
+  const helmet_io_config_t io = {.sos_pin = PIN_SOS_BUTTON,
+                                 .led_pin = PIN_LED_STATUS,
+                                 .buzzer_pin = PIN_BUZZER,
+                                 .sos_active = CONFIG_HELMET_SOS_ACTIVE_LEVEL,
+                                 .led_active = CONFIG_HELMET_LED_ACTIVE_LEVEL,
+                                 .buzzer_active =
+                                     CONFIG_HELMET_BUZZER_ACTIVE_LEVEL,
+                                 .buzzer_hz = CONFIG_HELMET_BUZZER_HZ};
   if (!helmet_io_init(&io)) {
     ESP_LOGE(TAG, "IO startup failed");
     return;
@@ -320,8 +364,10 @@ void app_main(void) {
   bool imu_ok = accident_detector_init() && init_mpu6050_driver();
   s_startup_fault = !mq3_ok || !imu_ok;
   /* Run startup reads only before their owning tasks exist. */
-  if (mq3_ok && imu_ok) app_test_run_startup_checks();
-  if (gps_ok && !gps_start_service()) ESP_LOGE(TAG, "GPS task startup failed");
+  if (mq3_ok && imu_ok)
+    app_test_run_startup_checks();
+  if (gps_ok && !gps_start_service())
+    ESP_LOGE(TAG, "GPS task startup failed");
   BaseType_t system_task_status =
       xTaskCreate(task_system_manager, "system_manager", 4096, NULL, 6, NULL);
   if (system_task_status != pdPASS) {
