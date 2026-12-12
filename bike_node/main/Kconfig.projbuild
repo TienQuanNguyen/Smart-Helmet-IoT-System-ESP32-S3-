@@ -1,0 +1,12 @@
+menu "Bike OLED"
+    choice BIKE_OLED_PANEL
+        prompt "OLED controller and resolution"
+        default BIKE_OLED_SSD1306_64
+        config BIKE_OLED_SSD1306_64
+            bool "SSD1306 128x64"
+        config BIKE_OLED_SSD1306_32
+            bool "SSD1306 128x32"
+        config BIKE_OLED_SH1106_64
+            bool "SH1106 128x64"
+    endchoice
+endmenu

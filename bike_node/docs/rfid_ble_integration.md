@@ -10,7 +10,13 @@ RC522 dùng thư viện [abobija/esp-idf-rc522](https://github.com/abobija/esp-i
 
 Chưa có UID thật: danh sách cấp quyền mặc định trống, mọi thẻ bị từ chối.
 Không tự đăng ký thẻ đầu tiên, không có UID mẫu được cấp quyền trong firmware.
-OLED chưa được triển khai trong phạm vi thay đổi này.
+OLED I²C (SDA GPIO0, SCL GPIO3, địa chỉ 0x3C) hiển thị LOCK/UNLOCK theo
+lệnh relay. Các dòng tiếp theo hiển thị kết quả MQ-3, trạng thái kết nối BLE
+và thông báo như `WAIT HELMET DATA` hoặc `EMERGENCY`. Kết quả MQ-3 hiển thị
+`MQ3 WAIT` khi chờ dữ liệu, `MQ3 PASS` khi Helmet báo đạt và `MQ3 FAIL` khi
+Helmet báo `LOW_POWER` sau phép kiểm tra không đạt. Chế độ quét UID riêng
+hiển thị `LOCK`, `BLE OFF` và `UID SCAN ONLY`. Chọn loại màn hình tại
+`menuconfig → Bike OLED`. Mặc định là SSD1306 128×64.
 
 ## Đối chiếu BikeNode.c
 

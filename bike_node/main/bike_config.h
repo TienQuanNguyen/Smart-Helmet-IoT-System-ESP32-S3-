@@ -17,7 +17,7 @@
 #define BIKE_RELAY_CONTACT_SUPPLY_MV 5000
 #define BIKE_RELAY_MODULE_VCC_MV 3300
 
-/* OLED: required status display, initialized in a later Bike phase. */
+/* Bike status display on the dedicated I2C bus. */
 #define BIKE_OLED_REQUIRED 1
 #define BIKE_OLED_SDA_GPIO 0
 #define BIKE_OLED_SCL_GPIO 3

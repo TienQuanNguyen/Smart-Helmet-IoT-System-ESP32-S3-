@@ -5,6 +5,7 @@
 
 #include "bike_ble_comm.h"
 #include "bike_config.h"
+#include "bike_oled.h"
 #include "bike_state.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -71,8 +72,14 @@ esp_err_t bike_app_init(void) {
 
   ESP_RETURN_ON_ERROR(bike_app_set_relay_safe_state(), TAG,
                       "Relay safe-state setup failed");
-  ESP_RETURN_ON_ERROR(bike_app_init_components(), TAG,
-                      "Bike component setup failed");
+  esp_err_t err = bike_oled_init();
+  if (err == ESP_OK) bike_oled_show("LOCK", "MQ3 WAIT", "BLE OFF", "STARTING");
+  else ESP_LOGW(TAG, "OLED unavailable at 0x%02X: %s", BIKE_OLED_ADDR, esp_err_to_name(err));
+  err = bike_app_init_components();
+  if (err != ESP_OK) {
+    bike_oled_show("LOCK", "MQ3 WAIT", "BLE OFF", "INIT ERROR");
+    return err;
+  }
 
   bike_app_log_pin_map();
   ESP_LOGI(TAG,
@@ -86,6 +93,38 @@ esp_err_t bike_app_init(void) {
 
   s_initialized = true;
   return ESP_OK;
+}
+
+static void show_bike_status(const char *lock, bool fresh,
+                             const ble_helmet_status_packet_t *status,
+                             const char *fault) {
+  const char *mq3 = "MQ3 WAIT";
+  const char *ble = "BLE OFF";
+  const char *notice = "";
+  if (bike_ble_comm_is_runtime_enabled()) {
+    /* A fresh packet already confirms a connected link. Between packets,
+     * the link can still be up while the helmet result is unavailable. */
+    bool connected = fresh || bike_ble_comm_is_connected();
+    ble = connected ? "BLE CONNECTED" : "BLE DISCONNECTED";
+    if (connected && !fresh) notice = "WAIT HELMET DATA";
+  }
+  if (fresh) {
+    if (status->flags & BLE_HELMET_FLAG_ALCOHOL_PASS)
+      mq3 = "MQ3 PASS";
+    else if (status->state == BLE_HELMET_STATE_LOW_POWER)
+      mq3 = "MQ3 FAIL"; /* Helmet enters this state on ALCOHOL_FAIL. */
+    if ((status->flags & BLE_HELMET_FLAG_EMERGENCY) ||
+        status->state == BLE_HELMET_STATE_ACCIDENT ||
+        status->state == BLE_HELMET_STATE_EMERGENCY) {
+      notice = "EMERGENCY";
+      if (!(status->flags & BLE_HELMET_FLAG_ALCOHOL_PASS))
+        mq3 = "MQ3 NODATA"; /* Emergency packets do not carry the last result. */
+    }
+  }
+#if CONFIG_BIKE_RFID_UID_SCAN_ONLY
+  notice = "UID SCAN ONLY";
+#endif
+  bike_oled_show(lock, mq3, ble, fault ? fault : notice);
 }
 
 void bike_app_run(void) {
@@ -148,9 +187,11 @@ void bike_app_run(void) {
     if (relay_driver_set_ignition_allowed(allowed) != ESP_OK) {
       bike_state_set_rfid_authorized(false);
       ESP_LOGE(TAG, "Relay update failed; authorization revoked");
-      relay_driver_set_ignition_allowed(false);
+      bool locked = relay_driver_set_ignition_allowed(false) == ESP_OK;
+      show_bike_status(locked ? "LOCK" : "UNKNOWN", fresh, &status, "RELAY ERROR");
       return;
     }
+    show_bike_status(allowed ? "UNLOCK" : "LOCK", fresh, &status, NULL);
     if (allowed != last_ignition_allowed) {
       ESP_LOGI(TAG, "Relay ignition_allowed=%d", allowed);
       last_ignition_allowed = allowed;
