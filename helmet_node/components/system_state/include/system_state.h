@@ -15,6 +15,8 @@ typedef enum {
 } system_state_t;
 
 bool system_state_init(void);
+bool system_state_manual_sos(void);
+bool system_state_accident_active(void);
 system_state_t system_state_get(void);
 void system_state_set(system_state_t new_state);
 void system_state_handle_event(system_event_t event);

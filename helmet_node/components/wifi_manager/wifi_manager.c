@@ -2,6 +2,7 @@
 
 #include <stdatomic.h>
 #include <string.h>
+#include <sys/time.h>
 
 #include "esp_err.h"
 #include "esp_event.h"
@@ -32,6 +33,18 @@ static bool s_initialized;
 static bool s_enabled;
 static atomic_bool s_started;
 static atomic_bool s_connected;
+static atomic_bool s_clock_synced;
+#if CONFIG_SMART_HELMET_CLOUD_FIREBASE
+static void on_clock_sync(struct timeval *now) {
+  s_clock_synced = now && now->tv_sec >= 1704067200;
+}
+#endif
+
+int64_t wifi_manager_unix_ms(void) {
+  struct timeval now;
+  if (!s_clock_synced || gettimeofday(&now, NULL) != 0) return 0;
+  return (int64_t)now.tv_sec * 1000 + now.tv_usec / 1000;
+}
 static esp_timer_handle_t s_retry_timer;
 static atomic_uchar s_retry_count;
 static uint8_t s_max_retry_count;
@@ -195,6 +208,7 @@ bool wifi_manager_init(const wifi_manager_config_t *config) {
 #if CONFIG_SMART_HELMET_CLOUD_FIREBASE
   esp_sntp_config_t time_config = ESP_NETIF_SNTP_DEFAULT_CONFIG("time.google.com");
   time_config.start = false;
+  time_config.sync_cb = on_clock_sync;
   time_config.wait_for_sync = false;
   if (esp_netif_sntp_init(&time_config) != ESP_OK) return false;
 #endif

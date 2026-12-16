@@ -1,0 +1,65 @@
+{
+  "Devices/Helmet_001/telemetry/power": null,
+  "Devices/Helmet_001/telemetry/battery": null,
+  "Devices/Helmet_001/telemetry/bluetooth": null,
+  "Devices/Helmet_001/telemetry/helmet_connected": null,
+  "Devices/Helmet_001/telemetry/lock": null,
+  "Devices/Helmet_001/telemetry/is_locked": null,
+  "Schemas/helmet_bike_v2": {
+    "telemetry": {
+      "boot_id": {
+        "writer": "helmet",
+        "type": "string",
+        "format": "uuid_v4",
+        "scope": "helmet_boot"
+      },
+      "alcohol_sample_uptime_ms": {
+        "writer": "helmet",
+        "type": "integer",
+        "unit": "ms_since_helmet_boot",
+        "present_when": "valid_sample_in_current_boot"
+      },
+      "lock": {
+        "writer": "bike",
+        "type": "boolean",
+        "alias_of": "is_locked"
+      },
+      "is_locked": {
+        "writer": "bike",
+        "type": "boolean",
+        "source": "relay_contact_feedback",
+        "true_means": "ignition_circuit_blocked",
+        "false_means": "ignition_circuit_enabled"
+      },
+      "relay_observed_at_ms": {
+        "writer": "bike",
+        "type": "integer",
+        "unit": "unix_ms_utc",
+        "source": "relay_feedback_sample_time"
+      }
+    },
+    "event": {
+      "boot_id": {
+        "writer": "helmet",
+        "type": "string",
+        "format": "uuid_v4",
+        "scope": "helmet_boot_at_event"
+      },
+      "occurred_at_ms": {
+        "writer": "helmet",
+        "type": "integer",
+        "unit": "unix_ms_utc",
+        "present_when": "trusted_clock_at_event"
+      },
+      "last_known_location": {
+        "writer": "helmet",
+        "present_when": "event_has_no_fix_and_prior_timed_fix_exists",
+        "fields": {
+          "lat": { "type": "number", "min": -90, "max": 90 },
+          "lng": { "type": "number", "min": -180, "max": 180 },
+          "captured_at_ms": { "type": "integer", "unit": "unix_ms_utc" }
+        }
+      }
+    }
+  }
+}

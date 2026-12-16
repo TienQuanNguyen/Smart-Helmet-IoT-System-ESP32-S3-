@@ -6,7 +6,10 @@ static const char *TAG = "system_state";
 
 static system_state_t s_state = SYSTEM_STATE_BOOT;
 
+static bool s_manual_sos;
+
 bool system_state_init(void) {
+  s_manual_sos = false;
   s_state = SYSTEM_STATE_BOOT;
   ESP_LOGI(TAG, "Initial state: %s", system_state_to_string(s_state));
   system_state_set(SYSTEM_STATE_STARTUP_ALCOHOL_CHECK);
@@ -14,7 +17,14 @@ bool system_state_init(void) {
 }
 
 system_state_t system_state_get(void) {
-  return s_state;
+  return s_manual_sos ? SYSTEM_STATE_EMERGENCY_REPORTING : s_state;
+}
+
+bool system_state_manual_sos(void) { return s_manual_sos; }
+
+bool system_state_accident_active(void) {
+  return s_state == SYSTEM_STATE_ACCIDENT_DETECTED ||
+         s_state == SYSTEM_STATE_EMERGENCY_REPORTING;
 }
 
 void system_state_set(system_state_t new_state) {
@@ -29,7 +39,11 @@ void system_state_set(system_state_t new_state) {
 
 void system_state_handle_event(system_event_t event) {
   if (event == SYSTEM_EVENT_SOS_PRESSED) {
-    system_state_set(SYSTEM_STATE_EMERGENCY_REPORTING);
+    s_manual_sos = true;
+    return;
+  }
+  if (event == SYSTEM_EVENT_SOS_CANCELLED) {
+    s_manual_sos = false;
     return;
   }
 
@@ -117,6 +131,8 @@ const char *system_event_to_string(system_event_t event) {
       return "BLE_LOST";
     case SYSTEM_EVENT_SOS_PRESSED:
       return "SOS_PRESSED";
+    case SYSTEM_EVENT_SOS_CANCELLED:
+      return "SOS_CANCELLED";
     case SYSTEM_EVENT_BATTERY_LOW:
       return "BATTERY_LOW";
     case SYSTEM_EVENT_BATTERY_CRITICAL:

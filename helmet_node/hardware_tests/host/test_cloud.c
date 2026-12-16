@@ -6,6 +6,8 @@
 
 static unsigned checks, delays, http_calls, commits;
 static bool gps_valid = true;
+static int64_t unix_ms;
+static gps_last_fix_t last_fix;
 #ifdef HOST_FIREBASE_TEST
 static int64_t clock_us;
 int64_t esp_timer_get_time(void) { return clock_us; }
@@ -18,6 +20,7 @@ static esp_err_t http_error;
 static int http_status = 200;
 static unsigned last_delay, stop_after_delays = 1;
 static outbox_t durable, staged;
+static size_t durable_size = sizeof(durable);
 static jmp_buf scheduler;
 #define CHECK(expr) \
   do {              \
@@ -26,6 +29,15 @@ static jmp_buf scheduler;
   } while (0)
 
 bool wifi_manager_is_connected(void) { return wifi_up; }
+int64_t wifi_manager_unix_ms(void) { return unix_ms; }
+bool gps_get_event_snapshot(gps_snapshot_t *out, gps_last_fix_t *fix) {
+  *fix = last_fix;
+  return gps_get_snapshot(out);
+}
+void esp_fill_random(void *buffer, size_t size) {
+  static uint8_t value;
+  memset(buffer, ++value, size);
+}
 bool gps_get_snapshot(gps_snapshot_t *out) {
   *out = (gps_snapshot_t){.data = {.latitude = 10.8,
                                    .longitude = 106.6,
@@ -58,7 +70,8 @@ esp_err_t nvs_get_blob(nvs_handle_t handle, const char *key, void *value,
   (void)key;
   if (!nvs_present) return ESP_ERR_NVS_NOT_FOUND;
   CHECK(*size == sizeof(durable));
-  memcpy(value, &durable, sizeof(durable));
+  memcpy(value, &durable, durable_size);
+  *size = durable_size;
   return ESP_OK;
 }
 esp_err_t nvs_set_blob(nvs_handle_t handle, const char *key, const void *value,
@@ -73,6 +86,7 @@ esp_err_t nvs_commit(nvs_handle_t handle) {
   (void)handle;
   if (fail_commit) return ESP_FAIL;
   durable = staged;
+  durable_size = sizeof(durable);
   nvs_present = true;
   ++commits;
   return ESP_OK;
@@ -161,6 +175,8 @@ int main(void) {
       .source_event = "SOS_\"TEST",
       .uptime_ms = 123,
       .state = SYSTEM_STATE_EMERGENCY_REPORTING};
+  cloud_client_capture_emergency(&report);
+  CHECK(report.captured && report.occurred_at_ms == 0);
   CHECK(cloud_client_submit_emergency(&report));
   CHECK(s_outbox.count == 1 && durable.count == 1 && commits == 1);
   char payload[1024];
@@ -171,6 +187,12 @@ int main(void) {
                report.source_event) == 0);
   CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(json, "gps"), "age_ms")
             ->valueint == 100);
+  CHECK(cJSON_GetObjectItem(json, "occurred_at_ms") == NULL);
+  CHECK(cJSON_GetObjectItem(json, "last_known_location") == NULL);
+#ifdef HOST_FIREBASE_TEST
+  CHECK(strlen(s_boot_id) == 36 && s_boot_id[14] == '4' && s_boot_id[19] == '8');
+  CHECK(strcmp(cJSON_GetObjectItem(json, "boot_id")->valuestring, s_boot_id) == 0);
+#endif
   cJSON_Delete(json);
   run_worker(8);
 #ifdef HOST_FIREBASE_TEST
@@ -203,21 +225,48 @@ int main(void) {
   run_worker(1);
   CHECK(s_outbox.count == 0 && durable.count == 0);
   CHECK(last_delay == 250);
+#ifdef HOST_FIREBASE_TEST
+  unix_ms = 1797074114876LL;
+  clock_us += 30000000;
+  gps_valid = false;
+  last_fix = (gps_last_fix_t){10.8, 106.6, clock_us - 27000000};
+  cloud_client_capture_emergency(&report);
+  CHECK(report.captured_at_ms == unix_ms - 27000);
+  int64_t event_time = unix_ms;
+  unix_ms += 60000;
+  gps_valid = true;
+#endif
   for (unsigned i = 0; i < 6; ++i)
     CHECK(cloud_client_submit_emergency(&report));
   CHECK(s_outbox.count == 4 && durable.count == 4);
-  CHECK(s_outbox.items[0].id == 4 && s_outbox.items[3].id == 7);
-  uint32_t retained_id = s_outbox.items[0].id;
+  CHECK(s_outbox.items[0].event.id == 4 && s_outbox.items[3].event.id == 7);
+  uint32_t retained_id = s_outbox.items[0].event.id;
   fail_commit = true;
   CHECK(!cloud_client_submit_emergency(&report));
-  CHECK(s_outbox.items[0].id == retained_id &&
-        durable.items[0].id == retained_id);
+  CHECK(s_outbox.items[0].event.id == retained_id &&
+        durable.items[0].event.id == retained_id);
   fail_commit = false;
   s_initialized = s_enabled = false;
   memset(&s_outbox, 0, sizeof(s_outbox));
   CHECK(cloud_client_init());
-  CHECK(s_outbox.count == 4 && s_outbox.items[0].id == retained_id);
+  CHECK(s_outbox.count == 4 && s_outbox.items[0].event.id == retained_id);
 #ifdef HOST_FIREBASE_TEST
+  CHECK(build_payload(&s_outbox.items[0], payload, sizeof(payload)));
+  json = cJSON_Parse(payload);
+  CHECK(cJSON_GetObjectItem(json, "occurred_at_ms")->valuedouble == event_time);
+  cJSON *last = cJSON_GetObjectItem(json, "last_known_location");
+  CHECK(last && cJSON_GetObjectItem(last, "captured_at_ms")->valuedouble == event_time - 27000);
+  CHECK(cJSON_GetObjectItem(last, "lat")->valuedouble == 10.8);
+  CHECK(cJSON_IsFalse(cJSON_GetObjectItem(json, "gps_fix")));
+  CHECK(strcmp(cJSON_GetObjectItem(json, "boot_id")->valuestring, s_boot_id) != 0);
+  cJSON_Delete(json);
+  report_t cancelled = s_outbox.items[0];
+  strcpy(cancelled.event.source, "SOS_CANCELLED");
+  CHECK(build_payload(&cancelled, payload, sizeof(payload)));
+  json = cJSON_Parse(payload);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "SOS_CANCELLED") == 0);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "severity")->valuestring, "info") == 0);
+  cJSON_Delete(json);
   CHECK(!saw_bearer);
   char url[1200];
   CHECK(firebase_url("Devices/host-test/telemetry", url, sizeof(url)));
@@ -225,7 +274,7 @@ int main(void) {
   CHECK(!firebase_url("Devices/host-test/telemetry", url, 12));
   cloud_client_telemetry_t sample = {
     .state = SYSTEM_STATE_DRIVING_MONITORING, .uptime_ms = 1234,
-    .imu_valid = true, .accel_mag_g = 1.1f,
+    .imu_valid = true, .accel_mag_g = 1.1f, .alcohol_sample_uptime_ms = 1200,
     .alcohol_valid = true, .alcohol_raw = 321, .alcohol_voltage = 0.3f};
   CHECK(cloud_client_update_telemetry(&sample));
   CHECK(!cloud_client_update_telemetry(NULL));
@@ -234,6 +283,8 @@ int main(void) {
   CHECK(build_telemetry(payload, sizeof(payload)));
   json = cJSON_Parse(payload);
   CHECK(cJSON_GetObjectItem(json, "alcohol_raw")->valueint == 321);
+  CHECK(cJSON_GetObjectItem(json, "alcohol_sample_uptime_ms")->valueint == 1200);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "boot_id")->valuestring, s_boot_id) == 0);
   CHECK(cJSON_GetObjectItem(json, "speed") == NULL);
   CHECK(cJSON_GetObjectItem(json, "lock") == NULL);
   CHECK(cJSON_GetObjectItem(json, "alcohol_level") == NULL);
@@ -249,37 +300,19 @@ int main(void) {
   CHECK(cJSON_GetObjectItem(json, "lng")->valuedouble == 0);
   CHECK(cJSON_IsNull(cJSON_GetObjectItem(json, "accel_mag_g")));
   CHECK(cJSON_IsNull(cJSON_GetObjectItem(json, "alcohol_detected")));
+  CHECK(cJSON_IsNull(cJSON_GetObjectItem(json, "alcohol_sample_uptime_ms")));
   cJSON_Delete(json);
-  /* Power API: missing values, mock provenance, expiry and finite serialization. */
-  sample.power = (power_snapshot_t){.source=POWER_MOCK,.status=POWER_OK,
-      .timestamp_ms=(uint32_t)(clock_us/1000),.valid_for_ms=15000,
-      .voltage_valid=true,.voltage_v=3.75f};
+  /* Local power policy still controls cadence; the Firebase payload omits power. */
+  sample.power = (power_snapshot_t){.source=POWER_EXTERNAL, .status=POWER_OK,
+      .valid_for_ms=15000, .soc_valid=true, .soc_pct=9, .level=POWER_CRITICAL};
   CHECK(cloud_client_update_telemetry(&sample));
-  CHECK(build_telemetry(payload,sizeof(payload)));
-  json=cJSON_Parse(payload);
-  cJSON *power=cJSON_GetObjectItem(json,"power");
-  CHECK(cJSON_IsTrue(cJSON_GetObjectItem(power,"mock")));
-  CHECK(cJSON_IsNull(cJSON_GetObjectItem(power,"soc_pct")));
-  CHECK(cJSON_IsNull(cJSON_GetObjectItem(power,"remaining_minutes")));
-  CHECK(cJSON_IsFalse(cJSON_GetObjectItem(power,"soc_valid")));
+  CHECK(build_telemetry(payload, sizeof(payload)));
+  json = cJSON_Parse(payload);
+  const char *removed[] = {"power", "battery", "bluetooth", "helmet_connected", "lock", "is_locked"};
+  for (unsigned i = 0; i < sizeof(removed)/sizeof(removed[0]); ++i)
+    CHECK(cJSON_GetObjectItem(json, removed[i]) == NULL);
   cJSON_Delete(json);
   CHECK(!build_telemetry(payload,32));
-  sample.power.source=POWER_EXTERNAL;
-  sample.power.soc_valid=true; sample.power.soc_pct=9;
-  sample.power.runtime_valid=true; sample.power.remaining_minutes=45;
-  sample.power.level=POWER_CRITICAL;
-  CHECK(cloud_client_update_telemetry(&sample));
-  CHECK(build_telemetry(payload,sizeof(payload)));
-  json=cJSON_Parse(payload); power=cJSON_GetObjectItem(json,"power");
-  CHECK(cJSON_GetObjectItem(power,"soc_pct")->valuedouble==9);
-  CHECK(cJSON_GetObjectItem(power,"remaining_minutes")->valueint==45);
-  cJSON_Delete(json);
-  clock_us+=16000000;
-  CHECK(build_telemetry(payload,sizeof(payload)));
-  json=cJSON_Parse(payload); power=cJSON_GetObjectItem(json,"power");
-  CHECK(cJSON_IsNull(cJSON_GetObjectItem(power,"soc_pct")));
-  CHECK(cJSON_IsFalse(cJSON_GetObjectItem(power,"soc_valid")));
-  cJSON_Delete(json);
   sample.power.timestamp_ms=(uint32_t)(clock_us/1000);
   CHECK(cloud_client_update_telemetry(&sample));
   wifi_up=true; s_next_telemetry_us=0;
@@ -317,6 +350,15 @@ int main(void) {
   durable.version = 999;
   CHECK(!cloud_client_init());
   CHECK(durable.count == 4 && durable.version == 999);
+  outbox_v1_t legacy = {.version = 1, .count = 1};
+  legacy.items[0] = (report_v1_t){.id = 44, .uptime_ms = 500, .source = "SOS_PRESSED"};
+  memcpy(&durable, &legacy, sizeof(legacy));
+  durable_size = sizeof(legacy);
+  CHECK(cloud_client_init());
+  CHECK(s_outbox.count == 1 && s_outbox.items[0].event.id == 44);
+  CHECK(s_outbox.items[0].boot_id[0] == 0 && s_outbox.items[0].occurred_at_ms == 0);
+  CHECK(cloud_client_submit_emergency(&report));
+  CHECK(durable.version == OUTBOX_VERSION && durable.count == 2);
   printf("PASS: %u cloud checks (mock HTTP/NVS, no network)\n", checks);
   return 0;
 }

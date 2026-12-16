@@ -15,3 +15,5 @@ bool wifi_manager_start(void);
 bool wifi_manager_stop(void);
 bool wifi_manager_is_enabled(void);
 bool wifi_manager_is_connected(void);
+/* Zero until this boot has synchronized its clock. */
+int64_t wifi_manager_unix_ms(void);

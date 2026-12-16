@@ -33,6 +33,7 @@ static portMUX_TYPE s_cache_lock = portMUX_INITIALIZER_UNLOCKED;
 static gps_data_t s_cache;
 static int64_t s_cache_time_us;
 static bool s_cache_present;
+static gps_last_fix_t s_last_fix;
 
 static bool gps_is_valid_config(const gps_config_t *config) {
   return (config != NULL) && (config->uart_port >= UART_NUM_0) &&
@@ -275,34 +276,32 @@ int gps_read_raw_line(char *buffer, size_t max_len, uint32_t timeout_ms) {
   }
 
   size_t index = 0;
-  uint32_t elapsed_ms = 0;
+  const int64_t deadline_us = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
   uint8_t byte = 0;
 
-  while ((index + 1) < max_len) {
+  // Allow a sentence starting near the deadline enough time to finish at 9600 baud.
+  do {
     int read_len = uart_read_bytes((uart_port_t)s_uart_port, &byte, 1,
                                    pdMS_TO_TICKS(GPS_UART_TIMEOUT_STEP_MS));
+    if (read_len < 0) return -1;
     if (read_len == 1) {
-      if (byte == '\r') {
-        continue;
-      }
-      if (byte == '\n') {
-        if (index == 0) {
-          continue;
+      if (byte == '$') {
+        index = 0;
+        buffer[index++] = '$';
+      } else if (byte == '\n' && index > 0) {
+        buffer[index] = '\0';
+        return (int)index;
+      } else if (index > 0 && byte != '\r') {
+        if (byte < 0x20 || byte > 0x7e || index + 1 >= max_len) {
+          index = 0;
+        } else {
+          buffer[index++] = (char)byte;
         }
-        break;
       }
-      buffer[index++] = (char)byte;
-      continue;
     }
-
-    elapsed_ms += GPS_UART_TIMEOUT_STEP_MS;
-    if (elapsed_ms >= timeout_ms) {
-      break;
-    }
-  }
-
-  buffer[index] = '\0';
-  return (index > 0) ? (int)index : 0;
+  } while (esp_timer_get_time() < deadline_us + (index ? 200000 : 0));
+  buffer[0] = '\0';
+  return 0;
 }
 
 bool gps_parse_nmea(const char *line, gps_data_t *out) {
@@ -385,6 +384,10 @@ static void gps_service_task(void *arg) {
       portENTER_CRITICAL(&s_cache_lock);
       s_cache = data;
       s_cache_time_us = esp_timer_get_time();
+      if (data.fix_valid && !s_mock_enabled) {
+        s_last_fix = (gps_last_fix_t){data.latitude, data.longitude,
+                                     s_cache_time_us};
+      }
       s_cache_present = true;
       portEXIT_CRITICAL(&s_cache_lock);
     }
@@ -400,9 +403,14 @@ bool gps_start_service(void) {
 }
 
 bool gps_get_snapshot(gps_snapshot_t *out) {
+  return gps_get_event_snapshot(out, NULL);
+}
+
+bool gps_get_event_snapshot(gps_snapshot_t *out, gps_last_fix_t *last_fix) {
   if (!out) return false;
   portENTER_CRITICAL(&s_cache_lock);
   out->data = s_cache;
+  if (last_fix) *last_fix = s_last_fix;
   bool present = s_cache_present;
   int64_t age = (esp_timer_get_time() - s_cache_time_us) / 1000;
   portEXIT_CRITICAL(&s_cache_lock);

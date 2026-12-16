@@ -33,6 +33,7 @@ static atomic_bool s_startup_fault;
 static atomic_bool s_imu_valid, s_alcohol_valid, s_alcohol_detected;
 static _Atomic float s_accel_mag_g, s_alcohol_voltage;
 static atomic_uint s_alcohol_raw;
+static atomic_uint s_alcohol_sample_uptime_ms;
 
 static uint32_t uptime_ms(void) {
   return (uint32_t)(esp_timer_get_time() / 1000);
@@ -65,6 +66,7 @@ static void task_alcohol_check(void *arg) {
   s_alcohol_raw = raw_sum / MQ3_SAMPLE_COUNT;
   s_alcohol_voltage = average;
   s_alcohol_detected = ok && !pass;
+  s_alcohol_sample_uptime_ms = ok ? uptime_ms() : 0;
   s_alcohol_valid = ok;
   ESP_LOGI(TAG, "MQ-3 raw_avg=%lu voltage_avg=%.3fV result=%s sensor_ok=%d",
            (unsigned long)(raw_sum / MQ3_SAMPLE_COUNT), average,
@@ -108,6 +110,8 @@ static void update_io(system_state_t state, system_state_t previous,
       state == SYSTEM_STATE_EMERGENCY_REPORTING) {
     if (state != previous || event == SYSTEM_EVENT_SOS_PRESSED)
       helmet_io_alert(true, now);
+  } else if (event == SYSTEM_EVENT_SOS_CANCELLED) {
+    helmet_io_stop_buzzer();
   } else if (event == SYSTEM_EVENT_ALCOHOL_FAIL) {
     helmet_io_alert(false, now);
   }
@@ -197,10 +201,9 @@ static void task_system_manager(void *arg) {
 
   uint32_t elapsed_ms = 0;
   uint32_t last_status_ms = 0, last_health_ms = 0;
-  bool report_pending = false;
-  cloud_client_emergency_report_t pending_report = {0};
+  static cloud_client_emergency_report_t pending[8];
+  size_t count = 0;
   uint32_t last_report_try = 0;
-  const char *emergency_source = "UNKNOWN";
 
   while (true) {
     elapsed_ms = uptime_ms();
@@ -209,75 +212,72 @@ static void task_system_manager(void *arg) {
     system_event_t event = SYSTEM_EVENT_NONE;
     bool event_received =
         event_manager_wait(&event, SYSTEM_EVENT_WAIT_TIMEOUT_MS);
+    elapsed_ms = uptime_ms();
     if (event_received) {
       ESP_LOGI(TAG, "System event: %s", system_event_to_string(event));
     }
 
     system_state_t previous_state = system_state_get();
-    if (event == SYSTEM_EVENT_SOS_PRESSED || event == SYSTEM_EVENT_IMU_IMPACT ||
-        event == SYSTEM_EVENT_FALL_CONFIRMED)
-      emergency_source = system_event_to_string(event);
+    bool was_manual = system_state_manual_sos();
+    bool had_accident = system_state_accident_active();
     system_state_handle_event(event);
     system_state_t current_state = system_state_get();
+    bool manual_changed = was_manual != system_state_manual_sos();
+    bool new_accident = !had_accident && system_state_accident_active();
     update_io(current_state, previous_state, event, elapsed_ms);
-    if (current_state != previous_state ||
+    if (manual_changed || new_accident || current_state != previous_state ||
         elapsed_ms - last_status_ms >= 1000) {
       if (!ble_comm_notify_state(current_state, elapsed_ms))
         ESP_LOGD(TAG, "BLE notify unavailable");
+      bool alcohol_valid = s_alcohol_valid;
       cloud_client_telemetry_t telemetry = {
           .state = current_state,
-          .uptime_ms = elapsed_ms,
           .imu_valid = s_imu_valid,
           .accel_mag_g = s_accel_mag_g,
-          .alcohol_valid = s_alcohol_valid,
+          .alcohol_valid = alcohol_valid,
           .alcohol_raw = s_alcohol_raw,
+          .alcohol_sample_uptime_ms = s_alcohol_sample_uptime_ms,
           .alcohol_voltage = s_alcohol_voltage,
           .alcohol_detected = s_alcohol_detected,
-          .fall_detected = current_state == SYSTEM_STATE_ACCIDENT_DETECTED ||
-                           (current_state == SYSTEM_STATE_EMERGENCY_REPORTING &&
-                            (strcmp(emergency_source, "IMU_IMPACT") == 0 ||
-                             strcmp(emergency_source, "FALL_CONFIRMED") == 0)),
-          .sos_latched = false};
-      /* Source is retained across event-loop ticks for an active emergency. */
-      telemetry.sos_latched =
-          current_state == SYSTEM_STATE_EMERGENCY_REPORTING &&
-          strcmp(emergency_source, "SOS_PRESSED") == 0;
+          .fall_detected = system_state_accident_active(),
+          .sos_latched = system_state_manual_sos()};
       power_manager_get_snapshot(&telemetry.power);
+      telemetry.uptime_ms = uptime_ms();
       cloud_client_update_telemetry(&telemetry);
       last_status_ms = elapsed_ms;
     }
 
-    if ((current_state == SYSTEM_STATE_EMERGENCY_REPORTING) &&
-        (previous_state != SYSTEM_STATE_EMERGENCY_REPORTING ||
-         event == SYSTEM_EVENT_SOS_PRESSED)) {
-      const char *source_event = emergency_source;
-      const cloud_client_emergency_report_t report = {
-          .source_event = source_event,
-          .uptime_ms = elapsed_ms,
-          .state = current_state,
-      };
-
-      if (!ble_comm_send_emergency(source_event, elapsed_ms))
+    if (new_accident || manual_changed) {
+      const char *source = system_event_to_string(event);
+      if ((new_accident || system_state_manual_sos()) &&
+          !ble_comm_send_emergency(source, elapsed_ms))
         ESP_LOGW(TAG, "BLE emergency pending");
-      pending_report = report;
-#if CONFIG_SMART_HELMET_CLOUD_ENABLE
-      report_pending = true;
-#else
-      report_pending = false;
-#endif
-      if (!report_pending)
-        ESP_LOGW(TAG, "Cloud disabled; emergency available locally only");
+      if (cloud_client_is_enabled()) {
+        if (count == sizeof(pending) / sizeof(pending[0])) {
+          ESP_LOGW(TAG, "Cloud retry queue full: replacing oldest event");
+          --count;
+          memmove(pending, pending + 1, count * sizeof(*pending));
+        }
+        pending[count] = (cloud_client_emergency_report_t){
+            .source_event = source, .uptime_ms = elapsed_ms,
+            .state = new_accident ? SYSTEM_STATE_EMERGENCY_REPORTING : current_state};
+        cloud_client_capture_emergency(&pending[count++]);
+      }
     }
 
     if (event_received) {
       ESP_LOGI(TAG, "System state: %s", system_state_to_string(current_state));
     }
 
-    if (report_pending && elapsed_ms - last_report_try >= 1000) {
-      report_pending = !cloud_client_submit_emergency(&pending_report);
-      last_report_try = elapsed_ms;
-      if (report_pending)
+    if (count && (!last_report_try || elapsed_ms - last_report_try >= 1000)) {
+      if (cloud_client_submit_emergency(&pending[0])) {
+        --count;
+        last_report_try = 0;
+        memmove(pending, pending + 1, count * sizeof(*pending));
+      } else {
+        last_report_try = elapsed_ms;
         ESP_LOGW(TAG, "Emergency awaiting durable outbox acceptance");
+      }
     }
     if (elapsed_ms - last_health_ms >= 60000) {
       ESP_LOGI(TAG, "health uptime=%lu heap=%lu min_heap=%lu stack=%u",
