@@ -1,7 +1,7 @@
 #include "cloud_client.h"
-#include "power_json.h"
 
 #include <stdio.h>
+#include <stddef.h>
 #include <math.h>
 #include <time.h>
 #include "esp_timer.h"
@@ -41,26 +41,50 @@
 #define CONFIG_SMART_HELMET_CLOUD_TELEMETRY_INTERVAL_MS 5000
 #endif
 
-#define OUTBOX_VERSION 1
+#define OUTBOX_VERSION 2
 typedef struct {
   uint32_t id, uptime_ms;
   system_state_t state;
   gps_snapshot_t gps;
   char source[32];
+} report_v1_t;
+typedef struct {
+  report_v1_t event;
+  char boot_id[37];
+  int64_t occurred_at_ms, captured_at_ms;
+  double last_lat, last_lng;
 } report_t;
 typedef struct {
   uint32_t version, count;
   report_t items[CONFIG_SMART_HELMET_CLOUD_QUEUE_LENGTH];
 } outbox_t;
+typedef struct {
+  uint32_t version, count;
+  report_v1_t items[CONFIG_SMART_HELMET_CLOUD_QUEUE_LENGTH];
+} outbox_v1_t;
 
 static const char *TAG = "cloud_client";
 static outbox_t s_outbox;
+/* Stage NVS commits under s_lock without placing the queue on the FSM stack. */
+static outbox_t s_staged;
+static char s_boot_id[37];
 static SemaphoreHandle_t s_lock;
 static nvs_handle_t s_nvs;
 static bool s_initialized, s_enabled;
 static cloud_client_telemetry_t s_telemetry;
 static bool s_telemetry_present;
 static int64_t s_next_telemetry_us;
+
+static void generate_boot_id(void) {
+  uint8_t id[16];
+  esp_fill_random(id, sizeof(id));
+  id[6] = (id[6] & 0x0f) | 0x40;
+  id[8] = (id[8] & 0x3f) | 0x80;
+  snprintf(s_boot_id, sizeof(s_boot_id),
+           "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+           id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7],
+           id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15]);
+}
 
 /* Restrict IDs to a single path segment; reject URLs with credentials/query. */
 static bool firebase_config_valid(void) {
@@ -118,7 +142,8 @@ static bool save_outbox(const outbox_t *box) {
   return err == ESP_OK;
 }
 
-static bool build_payload(const report_t *report, char *payload, size_t size) {
+static bool build_payload(const report_t *item, char *payload, size_t size) {
+  const report_v1_t *report = &item->event;
   cJSON *root = cJSON_CreateObject();
   if (!root) return false;
   const gps_data_t *gps = &report->gps.data;
@@ -141,14 +166,25 @@ static bool build_payload(const report_t *report, char *payload, size_t size) {
       cJSON_AddNumberToObject(location, "age_ms", report->gps.age_ms);
   if (ok && CONFIG_SMART_HELMET_CLOUD_FIREBASE) {
     bool sos = strstr(report->source, "SOS") != NULL;
-    ok = cJSON_AddStringToObject(root, "type", sos ? "SOS" : "Phát hiện té ngã / va đập") &&
+    bool cancelled = strcmp(report->source, "SOS_CANCELLED") == 0;
+    ok = cJSON_AddStringToObject(root, "type", cancelled ? "SOS_CANCELLED" : sos ? "SOS" : "Phát hiện té ngã / va đập") &&
          cJSON_AddStringToObject(root, "sensor", sos ? "SOS button" : "MPU6050") &&
-         cJSON_AddStringToObject(root, "severity", sos ? "critical" : "high") &&
-         cJSON_AddStringToObject(root, "note", report->source) &&
+         cJSON_AddStringToObject(root, "severity", cancelled ? "info" : sos ? "critical" : "high") &&
+         cJSON_AddStringToObject(root, "note", cancelled ? "Người dùng đã hủy SOS" : report->source) &&
          cJSON_AddBoolToObject(root, "gps_fix", gps->fix_valid) &&
          cJSON_AddNumberToObject(root, "lat", gps->fix_valid ? gps->latitude : 0) &&
          cJSON_AddNumberToObject(root, "lng", gps->fix_valid ? gps->longitude : 0) &&
          add_server_time(root, "timestamp");
+    if (ok && item->boot_id[0])
+      ok = cJSON_AddStringToObject(root, "boot_id", item->boot_id) != NULL;
+    if (ok && item->occurred_at_ms > 0)
+      ok = cJSON_AddNumberToObject(root, "occurred_at_ms", item->occurred_at_ms) != NULL;
+    if (ok && item->captured_at_ms > 0 && !gps->fix_valid) {
+      cJSON *last = cJSON_AddObjectToObject(root, "last_known_location");
+      ok = last && cJSON_AddNumberToObject(last, "lat", item->last_lat) &&
+           cJSON_AddNumberToObject(last, "lng", item->last_lng) &&
+           cJSON_AddNumberToObject(last, "captured_at_ms", item->captured_at_ms);
+    }
   }
   if (ok) ok = cJSON_PrintPreallocated(root, payload, (int)size, false);
   cJSON_Delete(root);
@@ -203,12 +239,12 @@ static bool build_telemetry(char *payload, size_t size) {
   bool present = s_telemetry_present;
   xSemaphoreGive(s_lock);
   if (!present) return false;
-  power_snapshot_expire(&sample.power, (uint32_t)(esp_timer_get_time()/1000), sample.power.valid_for_ms);
   gps_snapshot_t gps = {0};
   gps_get_snapshot(&gps);
   cJSON *root = cJSON_CreateObject();
   if (!root) return false;
-  bool ok = cJSON_AddStringToObject(root, "state", system_state_to_string(sample.state)) &&
+  bool ok = cJSON_AddStringToObject(root, "boot_id", s_boot_id) &&
+      cJSON_AddStringToObject(root, "state", system_state_to_string(sample.state)) &&
       cJSON_AddNumberToObject(root, "uptime_ms", sample.uptime_ms) &&
       cJSON_AddBoolToObject(root, "internet", true) &&
       cJSON_AddBoolToObject(root, "gps_fix", gps.data.fix_valid) &&
@@ -226,15 +262,16 @@ static bool build_telemetry(char *payload, size_t size) {
       cJSON_AddNumberToObject(root, "accel_mag_g", sample.accel_mag_g) != NULL :
       cJSON_AddNullToObject(root, "accel_mag_g") != NULL;
   if (ok && sample.alcohol_valid) {
-    ok = cJSON_AddNumberToObject(root, "alcohol_raw", sample.alcohol_raw) &&
+    ok = cJSON_AddNumberToObject(root, "alcohol_sample_uptime_ms", sample.alcohol_sample_uptime_ms) &&
+         cJSON_AddNumberToObject(root, "alcohol_raw", sample.alcohol_raw) &&
          cJSON_AddNumberToObject(root, "alcohol_voltage", sample.alcohol_voltage) &&
          cJSON_AddBoolToObject(root, "alcohol_detected", sample.alcohol_detected);
   } else if (ok) {
-    ok = cJSON_AddNullToObject(root, "alcohol_raw") &&
+    ok = cJSON_AddNullToObject(root, "alcohol_sample_uptime_ms") &&
+         cJSON_AddNullToObject(root, "alcohol_raw") &&
          cJSON_AddNullToObject(root, "alcohol_voltage") &&
          cJSON_AddNullToObject(root, "alcohol_detected");
   }
-  if (ok) ok = power_json_add(root, &sample.power);
   if (ok) ok = cJSON_PrintPreallocated(root, payload, (int)size, false);
   cJSON_Delete(root);
   return ok;
@@ -290,8 +327,8 @@ static void cloud_task(void *arg) {
     }
     char payload[1024], path[160];
     snprintf(path, sizeof(path), "Events/%s/esp_%08lx_%08lx",
-             CONFIG_SMART_HELMET_DEVICE_ID, (unsigned long)report.id,
-             (unsigned long)report.uptime_ms);
+             CONFIG_SMART_HELMET_DEVICE_ID, (unsigned long)report.event.id,
+             (unsigned long)report.event.uptime_ms);
     bool sent = CONFIG_SMART_HELMET_CLOUD_URL[0] &&
                 wifi_manager_is_connected() &&
                 build_payload(&report, payload, sizeof(payload)) &&
@@ -299,13 +336,13 @@ static void cloud_task(void *arg) {
     if (sent) {
       xSemaphoreTake(s_lock, portMAX_DELAY);
       /* Full-queue policy can replace the in-flight item while HTTP runs. */
-      if (s_outbox.count && s_outbox.items[0].id == report.id) {
-        outbox_t next = s_outbox;
-        --next.count;
-        memmove(next.items, next.items + 1, next.count * sizeof(report_t));
-        memset(&next.items[next.count], 0, sizeof(report_t));
-        if (save_outbox(&next))
-          s_outbox = next;
+      if (s_outbox.count && s_outbox.items[0].event.id == report.event.id) {
+        s_staged = s_outbox;
+        --s_staged.count;
+        memmove(s_staged.items, s_staged.items + 1, s_staged.count * sizeof(report_t));
+        memset(&s_staged.items[s_staged.count], 0, sizeof(report_t));
+        if (save_outbox(&s_staged))
+          s_outbox = s_staged;
         else
           sent = false;
       }
@@ -343,7 +380,18 @@ bool cloud_client_init(void) {
     return false;
   }
   size_t size = sizeof(s_outbox);
-  esp_err_t err = nvs_get_blob(s_nvs, "pending", &s_outbox, &size);
+  esp_err_t err = nvs_get_blob(s_nvs, "pending", &s_staged, &size);
+  if (err == ESP_OK && s_staged.version == 1 && size == sizeof(outbox_v1_t) &&
+      s_staged.count <= CONFIG_SMART_HELMET_CLOUD_QUEUE_LENGTH) {
+    /* Preserve the original IDs, GPS and ordering. Historical metadata is unknown. */
+    s_outbox = (outbox_t){.version = OUTBOX_VERSION, .count = s_staged.count};
+    const unsigned char *old_items = (const unsigned char *)&s_staged + offsetof(outbox_v1_t, items);
+    for (size_t i = 0; i < s_outbox.count; ++i)
+      memcpy(&s_outbox.items[i].event, old_items + i * sizeof(report_v1_t), sizeof(report_v1_t));
+    size = sizeof(s_outbox);
+  } else if (err == ESP_OK) {
+    s_outbox = s_staged;
+  }
   if (err == ESP_ERR_NVS_NOT_FOUND)
     s_outbox = (outbox_t){.version = OUTBOX_VERSION};
   else if (err != ESP_OK || size != sizeof(s_outbox) ||
@@ -356,7 +404,9 @@ bool cloud_client_init(void) {
     return false;
   }
   for (uint32_t i = 0; i < s_outbox.count; ++i) {
-    if (!memchr(s_outbox.items[i].source, 0, sizeof(s_outbox.items[i].source))) {
+    const report_t *item = &s_outbox.items[i];
+    if (!memchr(item->event.source, 0, sizeof(item->event.source)) ||
+        !memchr(item->boot_id, 0, sizeof(item->boot_id))) {
       ESP_LOGE(TAG, "Outbox source corrupt; retained for recovery");
       vSemaphoreDelete(s_lock);
       s_lock = NULL;
@@ -364,6 +414,7 @@ bool cloud_client_init(void) {
       return false;
     }
   }
+  generate_boot_id();
   if (xTaskCreate(cloud_task, "cloud_client", 12288, NULL, 4, NULL) != pdPASS) {
     vSemaphoreDelete(s_lock);
     s_lock = NULL;
@@ -376,25 +427,49 @@ bool cloud_client_init(void) {
   return true;
 }
 
+void cloud_client_capture_emergency(cloud_client_emergency_report_t *report) {
+  if (!report) return;
+  gps_last_fix_t last = {0};
+  gps_get_event_snapshot(&report->gps, &last);
+  int64_t now_us = esp_timer_get_time();
+  report->occurred_at_ms = wifi_manager_unix_ms();
+  report->captured_at_ms = 0;
+  if (!report->gps.data.fix_valid && last.sampled_us > 0 &&
+      now_us >= last.sampled_us && report->occurred_at_ms > 0) {
+    report->captured_at_ms = report->occurred_at_ms - (now_us - last.sampled_us) / 1000;
+    report->last_lat = last.latitude;
+    report->last_lng = last.longitude;
+  }
+  report->captured = true;
+}
+
 bool cloud_client_submit_emergency(
     const cloud_client_emergency_report_t *report) {
   if (!report || !s_enabled || !s_initialized) return false;
-  report_t item = {.id = esp_random(),
-                   .uptime_ms = report->uptime_ms,
-                   .state = report->state};
-  snprintf(item.source, sizeof(item.source), "%s",
+  report_t item = {.event = {.id = esp_random(), .uptime_ms = report->uptime_ms,
+                             .state = report->state}};
+  snprintf(item.event.source, sizeof(item.event.source), "%s",
            report->source_event ? report->source_event : "UNKNOWN");
-  gps_get_snapshot(&item.gps);
-  if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
-  outbox_t next = s_outbox;
-  if (next.count == CONFIG_SMART_HELMET_CLOUD_QUEUE_LENGTH) {
-    ESP_LOGW(TAG, "Outbox full: replace oldest with newest emergency");
-    --next.count;
-    memmove(next.items, next.items + 1, next.count * sizeof(report_t));
+  memcpy(item.boot_id, s_boot_id, sizeof(item.boot_id));
+  if (report->captured) {
+    item.event.gps = report->gps;
+    item.occurred_at_ms = report->occurred_at_ms;
+    item.captured_at_ms = report->captured_at_ms;
+    item.last_lat = report->last_lat;
+    item.last_lng = report->last_lng;
+  } else {
+    gps_get_snapshot(&item.event.gps);
   }
-  next.items[next.count++] = item;
-  bool saved = save_outbox(&next);
-  if (saved) s_outbox = next;
+  if (xSemaphoreTake(s_lock, pdMS_TO_TICKS(20)) != pdTRUE) return false;
+  s_staged = s_outbox;
+  if (s_staged.count == CONFIG_SMART_HELMET_CLOUD_QUEUE_LENGTH) {
+    ESP_LOGW(TAG, "Outbox full: replace oldest with newest emergency");
+    --s_staged.count;
+    memmove(s_staged.items, s_staged.items + 1, s_staged.count * sizeof(report_t));
+  }
+  s_staged.items[s_staged.count++] = item;
+  bool saved = save_outbox(&s_staged);
+  if (saved) s_outbox = s_staged;
   xSemaphoreGive(s_lock);
   return saved;
 }

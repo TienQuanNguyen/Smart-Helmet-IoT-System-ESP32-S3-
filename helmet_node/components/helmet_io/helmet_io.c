@@ -22,6 +22,9 @@ bool helmet_io_init(const helmet_io_config_t *config) {
                         .pull_up_en = config->sos_active == 0,
                         .pull_down_en = config->sos_active == 1};
     if (gpio_config(&io) != ESP_OK) return false;
+    ESP_LOGI("helmet_io", "SOS GPIO%d raw=%d at boot, active=%d",
+             (int)config->sos_pin, gpio_get_level(config->sos_pin),
+             config->sos_active);
   }
   if (known(config->led_active)) {
     if (gpio_set_level(config->led_pin, !config->led_active) != ESP_OK ||
@@ -74,16 +77,20 @@ void helmet_io_stop_buzzer(void) { s_alert = false; }
 void helmet_io_tick(uint32_t now_ms) {
   if (!s_ready) return;
   if (known(s_config.sos_active)) {
-    bool pressed = gpio_get_level(s_config.sos_pin) == s_config.sos_active;
+    int raw = gpio_get_level(s_config.sos_pin);
+    bool pressed = raw == s_config.sos_active;
     if (pressed != s_candidate) {
       s_candidate = pressed;
       s_changed_ms = now_ms;
+      ESP_LOGI("helmet_io", "SOS GPIO%d raw=%d", (int)s_config.sos_pin, raw);
     }
-    if (now_ms - s_changed_ms >= 40 && s_pressed != s_candidate) {
+    if (!s_pending && now_ms - s_changed_ms >= 40 && s_pressed != s_candidate) {
       s_pressed = s_candidate;
-      if (s_pressed) s_pending = true;
+      s_pending = true;
+      ESP_LOGI("helmet_io", "SOS GPIO%d stable=%d", (int)s_config.sos_pin, raw);
     }
-    if (s_pending && event_manager_publish(SYSTEM_EVENT_SOS_PRESSED))
+    if (s_pending && event_manager_publish(s_pressed ? SYSTEM_EVENT_SOS_PRESSED
+                                                    : SYSTEM_EVENT_SOS_CANCELLED))
       s_pending = false;
   }
   static const uint16_t periods[] = {1000, 400, 0, 2000, 100, 200, 600};

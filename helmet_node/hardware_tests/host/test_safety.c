@@ -11,7 +11,7 @@
 #include "helmet_io.h"
 #include "system_state.h"
 
-static int levels[16], directions[16], sos_events;
+static int levels[16], directions[16], sos_events, cancellations;
 static bool queue_full;
 static unsigned checks;
 #define CHECK(expr) \
@@ -54,9 +54,10 @@ esp_err_t ledc_update_duty(int m, int c) {
   return ESP_OK;
 }
 bool event_manager_publish(system_event_t event) {
-  CHECK(event == SYSTEM_EVENT_SOS_PRESSED);
+  CHECK(event == SYSTEM_EVENT_SOS_PRESSED || event == SYSTEM_EVENT_SOS_CANCELLED);
   if (queue_full) return false;
-  ++sos_events;
+  if (event == SYSTEM_EVENT_SOS_PRESSED) ++sos_events;
+  else ++cancellations;
   return true;
 }
 
@@ -98,7 +99,13 @@ static void test_fsm(void) {
   CHECK(system_state_get() == SYSTEM_STATE_READY_TO_RIDE);
   system_state_handle_event(SYSTEM_EVENT_NONE);
   CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
+  system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
+  system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
+  CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
+  system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
   system_state_handle_event(SYSTEM_EVENT_IMU_IMPACT);
+  CHECK(system_state_accident_active());
+  system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
   CHECK(system_state_get() == SYSTEM_STATE_ACCIDENT_DETECTED);
   system_state_handle_event(SYSTEM_EVENT_NONE);
   CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
@@ -106,6 +113,10 @@ static void test_fsm(void) {
   CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
   system_state_handle_event(SYSTEM_EVENT_ALCOHOL_PASS);
   CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
+  system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
+  system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
+  CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
+  CHECK(system_state_accident_active() && !system_state_manual_sos());
   for (int state = SYSTEM_STATE_BOOT; state <= SYSTEM_STATE_LOW_POWER_IDLE;
        ++state) {
     system_state_set((system_state_t)state);
@@ -113,7 +124,10 @@ static void test_fsm(void) {
     CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
   }
   system_state_init();
+  system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
   system_state_handle_event(SYSTEM_EVENT_ALCOHOL_FAIL);
+  CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
+  system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
   CHECK(system_state_get() == SYSTEM_STATE_LOW_POWER_IDLE);
 }
 static void test_packets(void) {
@@ -178,7 +192,9 @@ static void test_io(void) {
   CHECK(sos_events == 1);
   levels[6] = 1;
   helmet_io_tick(1010);
+  CHECK(cancellations == 0);
   helmet_io_tick(1050);
+  CHECK(cancellations == 1);
   levels[6] = 0;
   helmet_io_tick(1060);
   queue_full = true;
@@ -189,6 +205,21 @@ static void test_io(void) {
   CHECK(sos_events == 2);
   helmet_io_tick(1140);
   CHECK(sos_events == 2);
+  levels[6] = 1;
+  helmet_io_tick(1200);
+  levels[6] = 0;
+  helmet_io_tick(1220);
+  helmet_io_tick(1260);
+  CHECK(cancellations == 1);
+  levels[6] = 1;
+  helmet_io_tick(1300);
+  queue_full = true;
+  helmet_io_tick(1340);
+  CHECK(cancellations == 1);
+  queue_full = false;
+  helmet_io_tick(1360);
+  helmet_io_tick(1400);
+  CHECK(cancellations == 2 && sos_events == 2);
   helmet_io_alert(false, 2000);
   helmet_io_tick(2000);
   CHECK(levels[10] == 1);
@@ -216,6 +247,9 @@ static void test_gps(void) {
       "$GPGGA,021530.00,1049.3860,N,10637.7820,E,1,08,1.2,12.3,M,0.0,M,,*6D",
       &data));
   CHECK(data.fix_valid && data.satellites == 8);
+  CHECK(gps_parse_nmea("$GNGGA,021530,1049.4,N,10637.8,E,1,03,25.5,,,,,,*5B",
+                       &data));
+  CHECK(data.fix_valid && data.satellites == 3 && data.hdop == 25.5f);
   CHECK(gps_parse_nmea("$GPGGA,021530.00,,,,,0,00,99.9,,,,,,*5A", &data));
   CHECK(!data.fix_valid);
   CHECK(!gps_parse_nmea(

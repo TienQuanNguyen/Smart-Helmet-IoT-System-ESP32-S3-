@@ -39,3 +39,10 @@ typedef struct {
 
 bool gps_start_service(void);
 bool gps_get_snapshot(gps_snapshot_t *out);
+
+typedef struct {
+  double latitude, longitude;
+  int64_t sampled_us; /* Monotonic time in this boot; zero if unavailable. */
+} gps_last_fix_t;
+
+bool gps_get_event_snapshot(gps_snapshot_t *out, gps_last_fix_t *last_fix);

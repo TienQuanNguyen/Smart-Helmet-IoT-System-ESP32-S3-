@@ -6,6 +6,7 @@
 #include "gps_driver.h"
 
 #define GPS_TEST_LINE_BUFFER_SIZE 128
+#define GPS_TEST_STREAM_TIMEOUT_MS 5000
 
 static const char *TAG = "test_phase3";
 
@@ -87,7 +88,7 @@ static void phase3_read_task(void *arg) {
   char line[GPS_TEST_LINE_BUFFER_SIZE] = {0};
 
   while (true) {
-    int length = gps_read_raw_line(line, sizeof(line), 1500);
+    int length = gps_read_raw_line(line, sizeof(line), GPS_TEST_STREAM_TIMEOUT_MS);
     if (length > 0) {
       gps_data_t data = {0};
       ESP_LOGI(TAG, "NMEA: %s", line);
@@ -97,14 +98,16 @@ static void phase3_read_task(void *arg) {
                  data.hdop);
         if (data.fix_valid) {
           ESP_LOGI(TAG, "HARDWARE PASS CANDIDATE: valid GPS fix received");
+        } else {
+          ESP_LOGI(TAG, "GPS WAIT_FIX: GGA received, waiting for position");
         }
       }
     } else if (length == 0) {
-      ESP_LOGW(TAG, "No complete NMEA line; check wiring and 9600 baud");
+      ESP_LOGW(TAG, "GPS NO_NMEA: no complete sentence in 5 s");
     } else {
       ESP_LOGE(TAG, "FAIL: GPS read error");
     }
-    vTaskDelay(pdMS_TO_TICKS(100));
+    if (length < 0) vTaskDelay(pdMS_TO_TICKS(100));
   }
 }
 
