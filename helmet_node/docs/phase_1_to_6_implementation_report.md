@@ -26,7 +26,7 @@ Khong duoc suy ra `HARDWARE PASS` tu `BUILD VERIFIED` hoac `MOCK VERIFIED`.
 
 | Phase | Source | Build 2026-10-02 | Mock | Hardware | Ghi chu bang chung |
 |---|---|---|---|---|---|
-| 1 | IMPLEMENTED | BUILD VERIFIED | BLOCKED | BLOCKED | Chua flash/chay board trong lan cap nhat nay. |
+| 1 | IMPLEMENTED | BUILD VERIFIED | BLOCKEDV | BLOCKED | Chua flash/chay board trong lan cap nhat nay. |
 | 2 | IMPLEMENTED | BUILD VERIFIED | BLOCKED | FAILED (lan ghi nhan gan nhat) | CHANGE-002 da dong bo +/-4 g va 8192 LSB/g; lan test board gan nhat van khong co ACK tai `0x68`/`0x69`. |
 | 3 | IMPLEMENTED | BUILD VERIFIED | BLOCKED | BLOCKED | Preflight moi se danh dau FAILED neu parser chap nhan checksum sai; chua chay runtime. |
 | 4 | IMPLEMENTED | BUILD VERIFIED | BLOCKED | BLOCKED | CHANGE-001 da sua GPIO4 -> ADC1 channel 3 va calibrated conversion; chua chay runtime. |

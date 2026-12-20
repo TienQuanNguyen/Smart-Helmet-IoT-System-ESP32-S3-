@@ -44,6 +44,10 @@ bool phase12_power_test_start(void) {
     system_state_handle_event(event);
     CHECK(system_state_get()==SYSTEM_STATE_DRIVING_MONITORING);
     system_state_handle_event(SYSTEM_EVENT_IMU_IMPACT);
+#if HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY
+    CHECK(system_state_get()==SYSTEM_STATE_DRIVING_MONITORING);
+    system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
+#endif
     system_state_handle_event(event);
     CHECK(system_state_get()==SYSTEM_STATE_EMERGENCY_REPORTING);
     system_state_set(SYSTEM_STATE_DRIVING_MONITORING);

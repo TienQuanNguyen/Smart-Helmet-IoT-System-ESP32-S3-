@@ -67,10 +67,10 @@ static bool gps_uart_init(const gps_config_t *config) {
     return false;
   }
 
-  if (!gps_check_err(
-          uart_set_pin((uart_port_t)config->uart_port, config->tx_pin,
-                       config->rx_pin, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE),
-          "uart_set_pin")) {
+  if (!gps_check_err(uart_set_pin((uart_port_t)config->uart_port,
+                                  config->tx_pin, config->rx_pin,
+                                  UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE),
+                     "uart_set_pin")) {
     return false;
   }
 
@@ -154,7 +154,8 @@ static double gps_nmea_coord_to_decimal(const char *value, const char *hemi) {
 
   int degrees = (int)(raw / 100.0);
   double minutes = raw - ((double)degrees * 100.0);
-  if (minutes >= 60.0) return NAN;
+  if (minutes >= 60.0)
+    return NAN;
   double decimal = (double)degrees + (minutes / 60.0);
 
   if ((hemi[0] == 'S') || (hemi[0] == 'W')) {
@@ -279,11 +280,13 @@ int gps_read_raw_line(char *buffer, size_t max_len, uint32_t timeout_ms) {
   const int64_t deadline_us = esp_timer_get_time() + (int64_t)timeout_ms * 1000;
   uint8_t byte = 0;
 
-  // Allow a sentence starting near the deadline enough time to finish at 9600 baud.
+  // Allow a sentence starting near the deadline enough time to finish at 9600
+  // baud.
   do {
     int read_len = uart_read_bytes((uart_port_t)s_uart_port, &byte, 1,
                                    pdMS_TO_TICKS(GPS_UART_TIMEOUT_STEP_MS));
-    if (read_len < 0) return -1;
+    if (read_len < 0)
+      return -1;
     if (read_len == 1) {
       if (byte == '$') {
         index = 0;
@@ -343,7 +346,8 @@ bool gps_parse_nmea(const char *line, gps_data_t *out) {
 bool gps_read_data(gps_data_t *out) {
   if (s_reader_task && xTaskGetCurrentTaskHandle() != s_reader_task) {
     gps_snapshot_t snapshot;
-    if (out == NULL || !gps_get_snapshot(&snapshot)) return false;
+    if (out == NULL || !gps_get_snapshot(&snapshot))
+      return false;
     *out = snapshot.data;
     return true;
   }
@@ -385,8 +389,8 @@ static void gps_service_task(void *arg) {
       s_cache = data;
       s_cache_time_us = esp_timer_get_time();
       if (data.fix_valid && !s_mock_enabled) {
-        s_last_fix = (gps_last_fix_t){data.latitude, data.longitude,
-                                     s_cache_time_us};
+        s_last_fix =
+            (gps_last_fix_t){data.latitude, data.longitude, s_cache_time_us};
       }
       s_cache_present = true;
       portEXIT_CRITICAL(&s_cache_lock);
@@ -396,8 +400,10 @@ static void gps_service_task(void *arg) {
 }
 
 bool gps_start_service(void) {
-  if (s_reader_task) return true;
-  if (!s_initialized) return false;
+  if (s_reader_task)
+    return true;
+  if (!s_initialized)
+    return false;
   return xTaskCreate(gps_service_task, "gps_reader", 3072, NULL, 4,
                      &s_reader_task) == pdPASS;
 }
@@ -407,10 +413,12 @@ bool gps_get_snapshot(gps_snapshot_t *out) {
 }
 
 bool gps_get_event_snapshot(gps_snapshot_t *out, gps_last_fix_t *last_fix) {
-  if (!out) return false;
+  if (!out)
+    return false;
   portENTER_CRITICAL(&s_cache_lock);
   out->data = s_cache;
-  if (last_fix) *last_fix = s_last_fix;
+  if (last_fix)
+    *last_fix = s_last_fix;
   bool present = s_cache_present;
   int64_t age = (esp_timer_get_time() - s_cache_time_us) / 1000;
   portEXIT_CRITICAL(&s_cache_lock);

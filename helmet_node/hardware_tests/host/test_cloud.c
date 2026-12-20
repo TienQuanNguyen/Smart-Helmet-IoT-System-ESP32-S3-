@@ -267,6 +267,15 @@ int main(void) {
   CHECK(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "SOS_CANCELLED") == 0);
   CHECK(strcmp(cJSON_GetObjectItem(json, "severity")->valuestring, "info") == 0);
   cJSON_Delete(json);
+  strcpy(cancelled.event.source, "ACCIDENT_CANCELLED");
+  CHECK(build_payload(&cancelled, payload, sizeof(payload)));
+  json = cJSON_Parse(payload);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "event")->valuestring, "ACCIDENT_CANCELLED") == 0);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "type")->valuestring, "ACCIDENT_CANCELLED") == 0);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "status")->valuestring, "Cancel") == 0);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "sensor")->valuestring, "MPU6050") == 0);
+  CHECK(strcmp(cJSON_GetObjectItem(json, "severity")->valuestring, "info") == 0);
+  cJSON_Delete(json);
   CHECK(!saw_bearer);
   char url[1200];
   CHECK(firebase_url("Devices/host-test/telemetry", url, sizeof(url)));

@@ -140,6 +140,10 @@ int main(void) {
         system_state_handle_event(warnings[i]);
         CHECK(system_state_get()==SYSTEM_STATE_DRIVING_MONITORING);
         system_state_handle_event(SYSTEM_EVENT_IMU_IMPACT);
+#if HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY
+        CHECK(system_state_get()==SYSTEM_STATE_DRIVING_MONITORING);
+        system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
+#endif
         CHECK(system_state_get()==SYSTEM_STATE_ACCIDENT_DETECTED);
         system_state_handle_event(warnings[i]);
         CHECK(system_state_get()==SYSTEM_STATE_EMERGENCY_REPORTING);
@@ -150,10 +154,13 @@ int main(void) {
         system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
         CHECK(system_state_get()==SYSTEM_STATE_ACCIDENT_DETECTED);
         for (int state=SYSTEM_STATE_BOOT;state<=SYSTEM_STATE_LOW_POWER_IDLE;++state) {
+            system_state_init();
             system_state_set((system_state_t)state);
             system_state_handle_event(warnings[i]);
+            bool cancelling_accident = system_state_accident_active();
             system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
-            CHECK(system_state_get()==SYSTEM_STATE_EMERGENCY_REPORTING);
+            CHECK(system_state_get() == (cancelling_accident ? SYSTEM_STATE_DRIVING_MONITORING
+                                                            : SYSTEM_STATE_EMERGENCY_REPORTING));
         }
     }
     printf("PASS: %u power/model/JSON/safety checks (synthetic host data only)\n",checks);

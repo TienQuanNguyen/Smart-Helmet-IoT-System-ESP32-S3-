@@ -7,9 +7,11 @@ static const char *TAG = "system_state";
 static system_state_t s_state = SYSTEM_STATE_BOOT;
 
 static bool s_manual_sos;
+static bool s_waiting_for_imu_rearm;
 
 bool system_state_init(void) {
   s_manual_sos = false;
+  s_waiting_for_imu_rearm = false;
   s_state = SYSTEM_STATE_BOOT;
   ESP_LOGI(TAG, "Initial state: %s", system_state_to_string(s_state));
   system_state_set(SYSTEM_STATE_STARTUP_ALCOHOL_CHECK);
@@ -38,6 +40,17 @@ void system_state_set(system_state_t new_state) {
 }
 
 void system_state_handle_event(system_event_t event) {
+  if (event == SYSTEM_EVENT_IMU_REARMED) {
+    s_waiting_for_imu_rearm = false;
+    return;
+  }
+  if (system_state_accident_active() &&
+      (event == SYSTEM_EVENT_SOS_PRESSED || event == SYSTEM_EVENT_SOS_CANCELLED)) {
+    s_manual_sos = false;
+    s_waiting_for_imu_rearm = true;
+    system_state_set(SYSTEM_STATE_DRIVING_MONITORING);
+    return;
+  }
   if (event == SYSTEM_EVENT_SOS_PRESSED) {
     s_manual_sos = true;
     return;
@@ -71,8 +84,9 @@ void system_state_handle_event(system_event_t event) {
       break;
 
     case SYSTEM_STATE_DRIVING_MONITORING:
-      if ((event == SYSTEM_EVENT_IMU_IMPACT) ||
-          (event == SYSTEM_EVENT_FALL_CONFIRMED)) {
+      if (!s_waiting_for_imu_rearm &&
+          (event == SYSTEM_EVENT_FALL_CONFIRMED ||
+           (!HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY && event == SYSTEM_EVENT_IMU_IMPACT))) {
         system_state_set(SYSTEM_STATE_ACCIDENT_DETECTED);
       }
       break;
@@ -133,6 +147,10 @@ const char *system_event_to_string(system_event_t event) {
       return "SOS_PRESSED";
     case SYSTEM_EVENT_SOS_CANCELLED:
       return "SOS_CANCELLED";
+    case SYSTEM_EVENT_IMU_REARMED:
+      return "IMU_REARMED";
+    case SYSTEM_EVENT_ACCIDENT_CANCELLED:
+      return "ACCIDENT_CANCELLED";
     case SYSTEM_EVENT_BATTERY_LOW:
       return "BATTERY_LOW";
     case SYSTEM_EVENT_BATTERY_CRITICAL:

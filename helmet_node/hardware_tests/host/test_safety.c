@@ -104,25 +104,29 @@ static void test_fsm(void) {
   CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
   system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
   system_state_handle_event(SYSTEM_EVENT_IMU_IMPACT);
+#if HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY
+  CHECK(system_state_manual_sos() && !system_state_accident_active());
+  system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
+#endif
   CHECK(system_state_accident_active());
   system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
-  CHECK(system_state_get() == SYSTEM_STATE_ACCIDENT_DETECTED);
+  CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
+  CHECK(!system_state_accident_active() && !system_state_manual_sos());
+  system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
+  CHECK(!system_state_accident_active());
+  system_state_handle_event(SYSTEM_EVENT_IMU_REARMED);
+  system_state_handle_event(SYSTEM_EVENT_FALL_CONFIRMED);
   system_state_handle_event(SYSTEM_EVENT_NONE);
   CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
-  system_state_handle_event(SYSTEM_EVENT_ALCOHOL_FAIL);
-  CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
-  system_state_handle_event(SYSTEM_EVENT_ALCOHOL_PASS);
-  CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
   system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
+  CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
+  CHECK(!system_state_manual_sos());
   system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
-  CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
-  CHECK(system_state_accident_active() && !system_state_manual_sos());
-  for (int state = SYSTEM_STATE_BOOT; state <= SYSTEM_STATE_LOW_POWER_IDLE;
-       ++state) {
-    system_state_set((system_state_t)state);
-    system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
-    CHECK(system_state_get() == SYSTEM_STATE_EMERGENCY_REPORTING);
-  }
+  CHECK(system_state_get() == SYSTEM_STATE_DRIVING_MONITORING);
+  system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
+  CHECK(system_state_manual_sos());
+  system_state_handle_event(SYSTEM_EVENT_SOS_CANCELLED);
+  CHECK(!system_state_manual_sos());
   system_state_init();
   system_state_handle_event(SYSTEM_EVENT_SOS_PRESSED);
   system_state_handle_event(SYSTEM_EVENT_ALCOHOL_FAIL);

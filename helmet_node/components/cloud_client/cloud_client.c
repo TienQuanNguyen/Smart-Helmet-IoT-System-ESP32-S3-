@@ -164,13 +164,16 @@ static bool build_payload(const report_t *item, char *payload, size_t size) {
       cJSON_AddNumberToObject(location, "satellites", gps->satellites) &&
       cJSON_AddNumberToObject(location, "hdop", gps->hdop) &&
       cJSON_AddNumberToObject(location, "age_ms", report->gps.age_ms);
+  bool accident_cancelled = strcmp(report->source, "ACCIDENT_CANCELLED") == 0;
+  if (ok && accident_cancelled)
+    ok = cJSON_AddStringToObject(root, "status", "Cancel") != NULL;
   if (ok && CONFIG_SMART_HELMET_CLOUD_FIREBASE) {
     bool sos = strstr(report->source, "SOS") != NULL;
-    bool cancelled = strcmp(report->source, "SOS_CANCELLED") == 0;
-    ok = cJSON_AddStringToObject(root, "type", cancelled ? "SOS_CANCELLED" : sos ? "SOS" : "Phát hiện té ngã / va đập") &&
+    bool cancelled = accident_cancelled || strcmp(report->source, "SOS_CANCELLED") == 0;
+    ok = cJSON_AddStringToObject(root, "type", cancelled ? report->source : sos ? "SOS" : "Phát hiện té ngã / va đập") &&
          cJSON_AddStringToObject(root, "sensor", sos ? "SOS button" : "MPU6050") &&
          cJSON_AddStringToObject(root, "severity", cancelled ? "info" : sos ? "critical" : "high") &&
-         cJSON_AddStringToObject(root, "note", cancelled ? "Người dùng đã hủy SOS" : report->source) &&
+         cJSON_AddStringToObject(root, "note", accident_cancelled ? "Người dùng đã hủy cảnh báo té ngã" : cancelled ? "Người dùng đã hủy SOS" : report->source) &&
          cJSON_AddBoolToObject(root, "gps_fix", gps->fix_valid) &&
          cJSON_AddNumberToObject(root, "lat", gps->fix_valid ? gps->latitude : 0) &&
          cJSON_AddNumberToObject(root, "lng", gps->fix_valid ? gps->longitude : 0) &&

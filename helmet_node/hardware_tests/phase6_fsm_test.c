@@ -63,7 +63,11 @@ bool phase6_fsm_test_start(void) {
   CHECK(process_queue_timeout("ready timeout"));
   CHECK(expect_state(SYSTEM_STATE_DRIVING_MONITORING, "queue timeout"));
   CHECK(send_queued_event(SYSTEM_EVENT_IMU_IMPACT));
-  CHECK(expect_state(SYSTEM_STATE_ACCIDENT_DETECTED, "impact"));
+#if HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY
+  CHECK(expect_state(SYSTEM_STATE_DRIVING_MONITORING, "diagnostic impact"));
+  CHECK(send_queued_event(SYSTEM_EVENT_FALL_CONFIRMED));
+#endif
+  CHECK(expect_state(SYSTEM_STATE_ACCIDENT_DETECTED, "accident trigger"));
   CHECK(process_queue_timeout("accident timeout"));
   CHECK(expect_state(SYSTEM_STATE_EMERGENCY_REPORTING, "emergency reporting"));
 
