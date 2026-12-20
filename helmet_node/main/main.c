@@ -14,6 +14,7 @@
 #include "gps_driver.h"
 #include "hardware_test.h"
 #include "helmet_io.h"
+#include "imu_events.h"
 #include "mpu6050_driver.h"
 #include "mq3_driver.h"
 #include "pin_config.h"
@@ -29,7 +30,7 @@
 #define SYSTEM_EVENT_WAIT_TIMEOUT_MS 20
 
 static const char *TAG = SYSTEM_NAME;
-static atomic_bool s_startup_fault;
+static atomic_bool s_startup_fault, s_imu_rearm_requested;
 static atomic_bool s_imu_valid, s_alcohol_valid, s_alcohol_detected;
 static _Atomic float s_accel_mag_g, s_alcohol_voltage;
 static atomic_uint s_alcohol_raw;
@@ -110,7 +111,8 @@ static void update_io(system_state_t state, system_state_t previous,
       state == SYSTEM_STATE_EMERGENCY_REPORTING) {
     if (state != previous || event == SYSTEM_EVENT_SOS_PRESSED)
       helmet_io_alert(true, now);
-  } else if (event == SYSTEM_EVENT_SOS_CANCELLED) {
+  } else if (event == SYSTEM_EVENT_SOS_CANCELLED ||
+             event == SYSTEM_EVENT_ACCIDENT_CANCELLED) {
     helmet_io_stop_buzzer();
   } else if (event == SYSTEM_EVENT_ALCOHOL_FAIL) {
     helmet_io_alert(false, now);
@@ -161,9 +163,8 @@ static bool read_accel_sample(uint32_t timestamp_ms, mpu6050_accel_t *accel) {
 static void task_imu_monitor(void *arg) {
   (void)arg;
 
-  uint32_t timestamp_ms = 0;
-  bool impact_event_sent = false;
-  bool fall_event_sent = false;
+  uint32_t timestamp_ms = HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY ? uptime_ms() : 0;
+  imu_events_t events = {0};
 
   while (true) {
     mpu6050_accel_t accel = {0};
@@ -174,17 +175,8 @@ static void task_imu_monitor(void *arg) {
                                  &result)) {
       s_accel_mag_g = result.accel_magnitude_g;
       s_imu_valid = true;
-      if (result.impact_detected && !impact_event_sent) {
-        ESP_LOGW(TAG, "IMU impact: %.2fg tilt=%.1fdeg",
-                 result.accel_magnitude_g, result.tilt_angle_deg);
-        impact_event_sent = event_manager_publish(SYSTEM_EVENT_IMU_IMPACT);
-      }
-
-      if (result.fall_confirmed && !fall_event_sent) {
-        ESP_LOGW(TAG, "Fall confirmed: %.2fg tilt=%.1fdeg",
-                 result.accel_magnitude_g, result.tilt_angle_deg);
-        fall_event_sent = event_manager_publish(SYSTEM_EVENT_FALL_CONFIRMED);
-      }
+      if (imu_publish_events(&events, &result, s_imu_rearm_requested))
+        s_imu_rearm_requested = false;
     } else {
       s_imu_valid = false;
       if (timestamp_ms % 5000 < IMU_SAMPLE_PERIOD_MS)
@@ -224,6 +216,12 @@ static void task_system_manager(void *arg) {
     system_state_t current_state = system_state_get();
     bool manual_changed = was_manual != system_state_manual_sos();
     bool new_accident = !had_accident && system_state_accident_active();
+    bool accident_cancelled = had_accident && !system_state_accident_active();
+    if (accident_cancelled) {
+      event = SYSTEM_EVENT_ACCIDENT_CANCELLED;
+      s_imu_rearm_requested = true;
+      ESP_LOGI(TAG, "System event: %s", system_event_to_string(event));
+    }
     update_io(current_state, previous_state, event, elapsed_ms);
     if (manual_changed || new_accident || current_state != previous_state ||
         elapsed_ms - last_status_ms >= 1000) {
@@ -247,7 +245,7 @@ static void task_system_manager(void *arg) {
       last_status_ms = elapsed_ms;
     }
 
-    if (new_accident || manual_changed) {
+    if (new_accident || manual_changed || accident_cancelled) {
       const char *source = system_event_to_string(event);
       if ((new_accident || system_state_manual_sos()) &&
           !ble_comm_send_emergency(source, elapsed_ms))

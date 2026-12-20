@@ -9,9 +9,9 @@
 
 /* Set to 1 to run one isolated hardware test instead of the application. */
 #ifndef HARDWARE_TEST_MODE
-#define HARDWARE_TEST_MODE 0
+#define HARDWARE_TEST_MODE 1
 #endif
-#define HARDWARE_TEST_PHASE 3
+#define HARDWARE_TEST_PHASE 5
 
 #define IMU_SAMPLE_PERIOD_MS 20
 #define GPS_SAMPLE_PERIOD_MS 1000
@@ -28,7 +28,11 @@
 #define MQ3_ALCOHOL_THRESHOLD_VOLTAGE 1.80f
 
 #define ACCIDENT_ACCEL_THRESHOLD_G 3.0f
+#ifdef HELMET_HOST_TEST_TILT_DEG
+#define FALL_TILT_THRESHOLD_DEG HELMET_HOST_TEST_TILT_DEG
+#else
 #define FALL_TILT_THRESHOLD_DEG 60.0f
+#endif
 #define FALL_CONFIRM_TIME_MS 2000
 
 #define WIFI_RETRY_INTERVAL_MS 10000

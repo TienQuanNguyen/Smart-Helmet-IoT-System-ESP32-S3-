@@ -4,6 +4,11 @@
 
 #include "event_manager.h"
 
+/* Standalone host builds default to the production policy. */
+#ifndef HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY
+#define HELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY 0
+#endif
+
 typedef enum {
     SYSTEM_STATE_BOOT = 0,
     SYSTEM_STATE_STARTUP_ALCOHOL_CHECK,

@@ -1,3 +1,5 @@
+param([switch]$TiltConfirmOnly)
+
 $ErrorActionPreference = 'Stop'
 # ESP-IDF prepends tool directories whose DLLs can shadow MSYS2 GCC's DLLs.
 # gcc.exe can still print its version while its cc1.exe child fails to load.
@@ -27,6 +29,10 @@ try {
         "$repoRoot/helmet_node/components/helmet_io/helmet_io.c"
     )
     $flags = @('-std=c11', '-Wall', '-Wextra', '-Werror')
+    if ($TiltConfirmOnly) {
+        $flags += '-DHELMET_EXPERIMENTAL_TILT_CONFIRM_ONLY=1'
+        Write-Host 'Experimental tilt confirmation ON'
+    }
     foreach ($include in $includes) { $flags += "-I$include" }
     & $hostCompiler @flags @sources -o $output
     if ($LASTEXITCODE -ne 0) { throw "Host compilation failed (exit=$LASTEXITCODE; compiler=$hostCompiler). See compiler diagnostics above." }

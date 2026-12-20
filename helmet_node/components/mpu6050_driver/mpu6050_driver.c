@@ -6,12 +6,15 @@
 #include "driver/i2c.h"
 #include "esp_err.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define MPU6050_DEFAULT_SDA_PIN 8
 #define MPU6050_DEFAULT_SCL_PIN 9
 #define MPU6050_I2C_TIMEOUT_MS 1000
+#define MPU6050_I2C_CLEAR_MAX_CLOCKS 9U
+#define MPU6050_I2C_CLEAR_HALF_PERIOD_US 10U
 
 #define MPU6050_REG_SMPLRT_DIV 0x19
 #define MPU6050_REG_CONFIG 0x1A
@@ -109,6 +112,81 @@ static int16_t mpu6050_make_i16(uint8_t high, uint8_t low) {
   return (int16_t)(((uint16_t)high << 8) | low);
 }
 
+bool mpu6050_i2c_prepare_bus(int sda, int scl, const char *log_tag) {
+  if (!GPIO_IS_VALID_OUTPUT_GPIO(sda) || !GPIO_IS_VALID_OUTPUT_GPIO(scl) ||
+      sda == scl) {
+    ESP_LOGE(log_tag, "FAIL: invalid I2C GPIO configuration");
+    return false;
+  }
+
+  const gpio_config_t pins = {
+      .pin_bit_mask = (1ULL << sda) | (1ULL << scl),
+      .mode = GPIO_MODE_INPUT_OUTPUT_OD,
+      .pull_up_en = GPIO_PULLUP_ENABLE,
+      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+
+  /* Release both lines before enabling their open-drain outputs. */
+  gpio_set_level(sda, 1);
+  gpio_set_level(scl, 1);
+  const esp_err_t err = gpio_config(&pins);
+  if (err != ESP_OK) {
+    ESP_LOGE(log_tag, "FAIL: I2C GPIO setup: %s", esp_err_to_name(err));
+    return false;
+  }
+  vTaskDelay(pdMS_TO_TICKS(10));
+
+  const int sda_level = gpio_get_level(sda);
+  const int scl_level = gpio_get_level(scl);
+  ESP_LOGI(log_tag, "I2C idle: SDA(GPIO%d)=%d SCL(GPIO%d)=%d", sda, sda_level,
+           scl, scl_level);
+  if (scl_level == 0) {
+    ESP_LOGE(log_tag, "FAIL: I2C SCL held LOW before bus clear");
+    return false;
+  }
+  if (sda_level != 0) {
+    return true;
+  }
+
+  ESP_LOGW(log_tag, "I2C SDA held LOW, attempting bus clear");
+  unsigned int clocks = 0;
+  while (clocks < MPU6050_I2C_CLEAR_MAX_CLOCKS && gpio_get_level(sda) == 0) {
+    gpio_set_level(scl, 0);
+    esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+    gpio_set_level(scl, 1);
+    esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+    if (gpio_get_level(scl) == 0) {
+      ESP_LOGE(log_tag, "FAIL: I2C SCL held LOW during bus clear");
+      return false;
+    }
+    clocks++;
+  }
+  if (gpio_get_level(sda) == 0) {
+    ESP_LOGE(log_tag, "FAIL: I2C SDA still LOW after %u clocks", clocks);
+    return false;
+  }
+
+  /* Generate STOP by releasing SDA while SCL is high. */
+  gpio_set_level(scl, 0);
+  esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+  gpio_set_level(sda, 0);
+  esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+  gpio_set_level(scl, 1);
+  esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+  const int stop_scl_level = gpio_get_level(scl);
+  gpio_set_level(sda, 1);
+  esp_rom_delay_us(MPU6050_I2C_CLEAR_HALF_PERIOD_US);
+
+  if (stop_scl_level == 0 || gpio_get_level(sda) == 0 ||
+      gpio_get_level(scl) == 0) {
+    ESP_LOGE(log_tag, "FAIL: I2C bus is not idle HIGH/HIGH after STOP");
+    return false;
+  }
+  ESP_LOGI(log_tag, "I2C bus recovered after %u clocks and STOP", clocks);
+  return true;
+}
+
 static bool mpu6050_i2c_master_init(const mpu6050_config_t *config) {
   const i2c_config_t i2c_config = {
       .mode = I2C_MODE_MASTER,
@@ -123,6 +201,10 @@ static bool mpu6050_i2c_master_init(const mpu6050_config_t *config) {
   ESP_LOGI(TAG, "I2C init: port=%d SDA=GPIO%d SCL=GPIO%d freq=%luHz addr=0x%02X",
            config->i2c_port, config->sda_pin, config->scl_pin,
            (unsigned long)config->clock_speed_hz, config->device_address);
+
+  if (!mpu6050_i2c_prepare_bus(config->sda_pin, config->scl_pin, TAG)) {
+    return false;
+  }
 
   esp_err_t err = i2c_param_config((i2c_port_t)config->i2c_port, &i2c_config);
   if (!mpu6050_check_err(err, "i2c_param_config")) {

@@ -71,6 +71,8 @@ typedef struct {
     float z;
 } mpu6050_gyro_t;
 
+/* Check and recover the bus before attaching the I2C controller. */
+bool mpu6050_i2c_prepare_bus(int sda, int scl, const char *log_tag);
 bool mpu6050_init(void);
 bool mpu6050_init_with_config(const mpu6050_config_t *config);
 bool mpu6050_read_who_am_i(uint8_t *who_am_i);

@@ -283,12 +283,12 @@ static bool phase2_configure_mpu(void) {
 
   if (!phase2_verify_register(MPU6050_REG_CONFIG, MPU6050_DLPF_CONFIG,
                               "CONFIG") ||
-      !phase2_verify_register(MPU6050_REG_SMPLRT_DIV,
-                              MPU6050_SAMPLE_RATE_DIV, "SMPLRT_DIV") ||
+      !phase2_verify_register(MPU6050_REG_SMPLRT_DIV, MPU6050_SAMPLE_RATE_DIV,
+                              "SMPLRT_DIV") ||
       !phase2_verify_register(MPU6050_REG_GYRO_CONFIG,
                               MPU6050_GYRO_CONFIG_250DPS, "GYRO_CONFIG") ||
-      !phase2_verify_register(MPU6050_REG_ACCEL_CONFIG,
-                              MPU6050_ACCEL_CONFIG_4G, "ACCEL_CONFIG")) {
+      !phase2_verify_register(MPU6050_REG_ACCEL_CONFIG, MPU6050_ACCEL_CONFIG_4G,
+                              "ACCEL_CONFIG")) {
     return false;
   }
 
