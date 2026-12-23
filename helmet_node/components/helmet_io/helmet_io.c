@@ -93,7 +93,7 @@ void helmet_io_tick(uint32_t now_ms) {
                                                     : SYSTEM_EVENT_SOS_CANCELLED))
       s_pending = false;
   }
-  static const uint16_t periods[] = {1000, 400, 0, 2000, 100, 200, 600};
+  static const uint16_t periods[] = {1000, 400, 0, 2000, 100, 200, 160, 600};
   uint32_t period = periods[s_pattern];
   bool led_on = period == 0 || now_ms % period < period / 2;
   int level = led_on ? s_config.led_active : !s_config.led_active;

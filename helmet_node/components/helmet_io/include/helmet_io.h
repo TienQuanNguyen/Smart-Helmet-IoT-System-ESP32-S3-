@@ -16,6 +16,7 @@ typedef enum {
   HELMET_IO_DRIVING,
   HELMET_IO_ACCIDENT,
   HELMET_IO_EMERGENCY,
+  HELMET_IO_WAIT_BREATH,
   HELMET_IO_ERROR
 } helmet_io_pattern_t;
 
