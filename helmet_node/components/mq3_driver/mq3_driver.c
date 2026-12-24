@@ -193,10 +193,9 @@ void mq3_power_on(void) {
     return;
   }
 
-  if (!s_mock_enabled) {
-    gpio_set_level((gpio_num_t)s_power_en_pin, 1);
-  }
-  s_powered = true;
+  s_powered = s_mock_enabled ||
+              mq3_check_err(gpio_set_level((gpio_num_t)s_power_en_pin, 1),
+                            "MQ-3 power enable");
 }
 
 void mq3_power_off(void) {

@@ -4,6 +4,7 @@
 #include "accident_detector.h"
 #include "app_test.h"
 #include "ble_comm.h"
+#include "breath_check.h"
 #include "cloud_client.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -40,40 +41,76 @@ static uint32_t uptime_ms(void) {
   return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
-static void task_alcohol_check(void *arg) {
-  (void)arg;
-  s_alcohol_valid = false;
-  mq3_power_on();
-  ESP_LOGI(TAG, "MQ-3 warm-up: %u ms (FSM remains responsive)",
-           MQ3_WARMUP_TIME_MS);
-  vTaskDelay(pdMS_TO_TICKS(MQ3_WARMUP_TIME_MS));
+// MQ-3-only board. Populate the reader and calibrated limits together.
+static const breath_sensor_t s_breath_sensor = {0};
+static atomic_bool s_wait_breath;
+
+static void breath_poll_delay(void) {
+  vTaskDelay(pdMS_TO_TICKS(20) + 1);
+}
+
+static bool read_alcohol_sample(void) {
   uint32_t raw_sum = 0;
-  float voltage_sum = 0;
-  bool ok = true;
+  double voltage_sum = 0;
   for (unsigned i = 0; i < MQ3_SAMPLE_COUNT; ++i) {
     uint16_t raw;
     float voltage;
-    if (!mq3_read_raw(&raw) || !mq3_convert_raw_to_voltage(raw, &voltage)) {
-      ok = false;
-      break;
-    }
+    if (!mq3_read_raw(&raw) || raw == 0 ||
+        !mq3_convert_raw_to_voltage(raw, &voltage) || !(voltage > 0))
+      return false;
     raw_sum += raw;
     voltage_sum += voltage;
     vTaskDelay(pdMS_TO_TICKS(10));
   }
-  mq3_power_off();
   float average = voltage_sum / MQ3_SAMPLE_COUNT;
-  bool pass = ok && !mq3_is_alcohol_detected(average);
   s_alcohol_raw = raw_sum / MQ3_SAMPLE_COUNT;
   s_alcohol_voltage = average;
-  s_alcohol_detected = ok && !pass;
-  s_alcohol_sample_uptime_ms = ok ? uptime_ms() : 0;
-  s_alcohol_valid = ok;
-  ESP_LOGI(TAG, "MQ-3 raw_avg=%lu voltage_avg=%.3fV result=%s sensor_ok=%d",
-           (unsigned long)(raw_sum / MQ3_SAMPLE_COUNT), average,
-           pass ? "PASS" : "FAIL", ok);
-  system_event_t event =
-      pass ? SYSTEM_EVENT_ALCOHOL_PASS : SYSTEM_EVENT_ALCOHOL_FAIL;
+  s_alcohol_detected = mq3_is_alcohol_detected(average);
+  s_alcohol_sample_uptime_ms = uptime_ms();
+  s_alcohol_valid = true;
+  ESP_LOGI(TAG, "MQ-3 raw_avg=%lu voltage_avg=%.3fV result=%s",
+           (unsigned long)s_alcohol_raw, average,
+           s_alcohol_detected ? "FAIL" : "PASS");
+  return true;
+}
+
+static void task_alcohol_check(void *arg) {
+  (void)arg;
+  s_alcohol_valid = false;
+  if (!breath_sensor_ready(&s_breath_sensor)) {
+    ESP_LOGE(TAG, "SENSOR_ERROR: breath flow sensor or calibration missing");
+    s_startup_fault = true;
+    vTaskDelete(NULL);
+    return;
+  }
+
+  mq3_power_on();
+  ESP_LOGI(TAG, "MQ-3 warm-up: %u ms", MQ3_WARMUP_TIME_MS);
+  vTaskDelay(pdMS_TO_TICKS(MQ3_WARMUP_TIME_MS));
+  breath_result_t result = BREATH_NO_VALID_SAMPLE;
+  for (unsigned attempt = 1; attempt <= 3; ++attempt) {
+    ESP_LOGI(TAG, "WAIT_BREATH: blow continuously (attempt %u/3)", attempt);
+    s_wait_breath = true;
+    result = breath_wait(&s_breath_sensor, uptime_ms, breath_poll_delay);
+    s_wait_breath = false;
+    if (result != BREATH_NO_VALID_SAMPLE)
+      break;
+    ESP_LOGW(TAG, "NO_VALID_SAMPLE: attempt %u/3", attempt);
+    if (attempt < 3)
+      vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+  bool valid = result == BREATH_VALID && read_alcohol_sample();
+  mq3_power_off();
+  if (!valid) {
+    if (result != BREATH_NO_VALID_SAMPLE)
+      ESP_LOGE(TAG, "SENSOR_ERROR: flow or MQ-3 read failed");
+    ESP_LOGW(TAG, "Authorization blocked. Restart to retry");
+    s_startup_fault = true;
+    vTaskDelete(NULL);
+    return;
+  }
+  system_event_t event = s_alcohol_detected ? SYSTEM_EVENT_ALCOHOL_FAIL
+                                            : SYSTEM_EVENT_ALCOHOL_PASS;
   while (!event_manager_publish(event))
     vTaskDelay(pdMS_TO_TICKS(100));
   vTaskDelete(NULL);
@@ -87,7 +124,7 @@ static void update_io(system_state_t state, system_state_t previous,
     pattern = HELMET_IO_BOOT;
     break;
   case SYSTEM_STATE_STARTUP_ALCOHOL_CHECK:
-    pattern = HELMET_IO_ALCOHOL_CHECK;
+    pattern = s_wait_breath ? HELMET_IO_WAIT_BREATH : HELMET_IO_ALCOHOL_CHECK;
     break;
   case SYSTEM_STATE_READY_TO_RIDE:
     pattern = HELMET_IO_READY;

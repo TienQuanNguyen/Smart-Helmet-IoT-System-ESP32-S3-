@@ -23,6 +23,7 @@ try {
     )
     $sources = @(
         "$PSScriptRoot/test_safety.c",
+        "$repoRoot/helmet_node/main/breath_check.c",
         "$repoRoot/helmet_node/components/gps_driver/gps_driver.c",
         "$repoRoot/bike_node/components/bike_state/bike_state.c",
         "$repoRoot/helmet_node/components/system_state/system_state.c",

@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bike_state.h"
+#include "breath_check.h"
 #include "rfid_uid_match.h"
 #include "driver/gpio.h"
 #include "driver/ledc.h"
@@ -279,7 +280,55 @@ static void test_gps(void) {
   CHECK(!gps_get_snapshot(&snapshot));
   CHECK(!snapshot.data.fix_valid && snapshot.age_ms == UINT32_MAX);
 }
+// Synthetic flow traces. These limits are only for host tests.
+static uint32_t trace_ms, start_ms, end_ms, flow_ml_s, step_ms;
+static bool read_error;
+
+static uint32_t trace_clock(void) { return trace_ms - 600U; }
+static void trace_delay(void) { trace_ms += step_ms; }
+static bool trace_read(uint32_t *flow) {
+  *flow = trace_ms >= start_ms && trace_ms < end_ms ? flow_ml_s : 0;
+  return !(read_error && trace_ms >= start_ms);
+}
+
+static breath_result_t simulate_breath(uint32_t start, uint32_t end,
+                                       uint32_t ml_s) {
+  const breath_sensor_t sensor = {.read_ml_s = trace_read,
+                                  .min_ml_s = 100,
+                                  .max_ml_s = 500,
+                                  .min_duration_ms = 1000,
+                                  .min_volume_ml = 200};
+  trace_ms = 0;
+  start_ms = start;
+  end_ms = end;
+  flow_ml_s = ml_s;
+  return breath_wait(&sensor, trace_clock, trace_delay);
+}
+
+static void test_breath(void) {
+  const breath_sensor_t missing = {0};
+  CHECK(breath_wait(&missing, trace_clock, trace_delay) == BREATH_SENSOR_ERROR);
+  step_ms = 20;
+  CHECK(simulate_breath(0, 16000, 0) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(0, 16000, 300) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(400, 16000, 99) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(400, 1400, 500) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(400, 1600, 100) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(400, 1420, 200) == BREATH_VALID);
+  CHECK(trace_ms == 1400);
+  CHECK(simulate_breath(400, 2500, 100) == BREATH_VALID);
+  CHECK(trace_ms == 2400);
+  CHECK(simulate_breath(14000, 16000, 300) == BREATH_NO_VALID_SAMPLE);
+  CHECK(simulate_breath(400, 1600, 501) == BREATH_SENSOR_ERROR);
+  read_error = true;
+  CHECK(simulate_breath(400, 1600, 300) == BREATH_SENSOR_ERROR);
+  read_error = false;
+  step_ms = 120;
+  CHECK(simulate_breath(400, 1600, 300) == BREATH_SENSOR_ERROR);
+}
+
 int main(void) {
+  test_breath();
   test_authorization();
   test_fsm();
   test_packets();
